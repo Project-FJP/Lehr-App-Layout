@@ -1,0 +1,36 @@
+# Dart / Flutter build & tooling
+.dart_tool/
+.packages
+build/
+coverage/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+.vscode/
+.DS_Store
+
+# Superpowers scratch workspace
+.superpowers/
+
+# SPEC_V4 3-Zonen, SQLCipher, Backup, Sync & Obsidian security guards
+.portable
+portable_data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.lernbackup
+_lernapp_sync/
+_lernapp_status/
+*.enc
+.obsidian/
+*sync-conflict*
+*conflicted copy*
+*_conflict*
+
+# Secrets & keys
+.env
+.env.*
+*.key
+*.pem
