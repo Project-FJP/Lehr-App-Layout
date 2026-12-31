@@ -558,8 +558,8 @@ function DeepMatchMemoryTask({
       confidenceLevel: s.isTransferChunk ? transferConfidence : null,
       elaborationTimeMs: 0,
       paramSetId: "fsrs6_default_v1",
-      rawTimestampUtc: nowUtc + idx,
-      timestampUtc: nowUtc + idx,
+      rawTimestampUtc: nowUtc,
+      timestampUtc: nowUtc,
     }));
     onComplete(events);
   };
