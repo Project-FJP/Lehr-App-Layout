@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -598,6 +599,270 @@ void main() {
         ),
         throwsArgumentError,
       );
+    });
+  });
+
+  group('Fund 2 full replay keeps ARCHIVED and needs_recheck from content', () {
+    late AppDatabase db;
+    late ContentUpserter upserter;
+
+    // Card in the regular SRS phase (learningStepIndex 1, reps 2).
+    final List<ReviewEvent> base = <ReviewEvent>[
+      makeEvent(1, phase: ReviewPhase.comprehension, outcome: ReviewOutcome.passed, ts: t0),
+      makeEvent(
+        2,
+        phase: ReviewPhase.srsRecall,
+        outcome: ReviewOutcome.passed,
+        ts: t0 + 600,
+        rating: FsrsRating.good,
+      ),
+      makeEvent(
+        3,
+        phase: ReviewPhase.srsRecall,
+        outcome: ReviewOutcome.passed,
+        ts: t0 + 3 * day,
+        rating: FsrsRating.good,
+      ),
+    ];
+    late UserProgressState eventState;
+
+    ReviewEvent good(int number, int ts, {String deviceId = 'dev_a'}) => makeEvent(
+          number,
+          phase: ReviewPhase.srsRecall,
+          outcome: ReviewOutcome.passed,
+          ts: ts,
+          rating: FsrsRating.good,
+          deviceId: deviceId,
+        );
+
+    ReviewEvent skipped(int number, int ts, {String deviceId = 'dev_a'}) => makeEvent(
+          number,
+          phase: ReviewPhase.srsRecall,
+          outcome: ReviewOutcome.skipped,
+          ts: ts,
+          deviceId: deviceId,
+        );
+
+    UserProgressState full(
+      List<ReviewEvent> events,
+      String chunkStatus,
+      UserProgressState? storedState,
+    ) =>
+        engine.replayFullChunk(
+          events: events,
+          paramSetMap: paramSets,
+          targetRetention: 0.90,
+          chunkStatus: chunkStatus,
+          storedState: storedState,
+        );
+
+    /// Stores the event-only state of [events] and applies [contentUpdates].
+    UserProgressState storeThen(
+      List<ReviewEvent> events,
+      void Function() contentUpdates,
+    ) {
+      upserter.upsertChunk(chunk('1.0.0', 'active', t0));
+      insertProgress(db, engine.replayChunk(events, paramSets, 0.90));
+      contentUpdates();
+      return readProgress(db);
+    }
+
+    void archiveBySnapshot(int ts) => upserter.syncModuleSnapshot(
+          moduleId: 'mod_1',
+          incomingChunks: const <MicroChunkRecord>[],
+          updatedAtUtc: ts,
+        );
+
+    setUp(() {
+      db = openContentDb();
+      upserter = ContentUpserter(db);
+      eventState = engine.replayChunk(base, paramSets, 0.90);
+      expect(eventState.lifecycleState, LifecycleState.inSrs);
+      expect(eventState.learningStepIndex, 1);
+      expect(eventState.reps, 2);
+    });
+    tearDown(() => db.close());
+
+    test('Fund 2 a chunk archived after storing replays as ARCHIVED with unchanged FSRS values', () {
+      final UserProgressState stored =
+          storeThen(base, () => archiveBySnapshot(t0 + 5 * day));
+      expect(stored.lifecycleState, LifecycleState.archived);
+
+      final UserProgressState result = full(base, 'archived', stored);
+
+      expect(result.lifecycleState, LifecycleState.archived);
+      expect(result.fsrsStability, eventState.fsrsStability);
+      expect(result.fsrsDifficulty, eventState.fsrsDifficulty);
+      expect(result.reps, eventState.reps);
+      expect(result.nextReviewUtc, eventState.nextReviewUtc);
+      expect(result, stored);
+    });
+
+    test('Fund 2 archived -> draft keeps ARCHIVED in a full replay', () {
+      final UserProgressState stored = storeThen(base, () {
+        archiveBySnapshot(t0 + 5 * day);
+        upserter.upsertChunk(chunk('1.0.1', 'draft', t0 + 6 * day));
+      });
+      expect(stored.lifecycleState, LifecycleState.archived);
+
+      final UserProgressState result = full(base, 'draft', stored);
+
+      expect(result.lifecycleState, LifecycleState.archived);
+      expect(result, stored);
+    });
+
+    test('Fund 2 active -> draft yields the state from the events', () {
+      final UserProgressState stored = storeThen(
+        base,
+        () => upserter.upsertChunk(chunk('1.0.1', 'draft', t0 + 6 * day)),
+      );
+
+      expect(full(base, 'draft', stored), eventState);
+    });
+
+    test('Fund 2 status active yields the state from the events even for a stored ARCHIVED', () {
+      final UserProgressState stored =
+          eventState.copyWith(lifecycleState: LifecycleState.archived);
+
+      expect(full(base, 'active', stored), eventState);
+    });
+
+    test('Fund 2 needs_recheck survives a full replay after a MAJOR update and the replay is idempotent', () {
+      for (final int majorTs in <int>[t0 + 2 * day, t0 + 5 * day]) {
+        db.execute('DELETE FROM user_progress_state;');
+        db.execute('DELETE FROM micro_chunks;');
+        final UserProgressState stored = storeThen(
+          base,
+          () => upserter.upsertChunk(chunk('2.0.0', 'active', majorTs)),
+        );
+        expect(stored.needsRecheck, isTrue);
+
+        final UserProgressState first = full(base, 'active', stored);
+        expect(first.needsRecheck, isTrue);
+        expect(first, stored);
+
+        expect(full(base, 'active', first), first);
+      }
+    });
+
+    test('Fund 2 needs_recheck survives a newer skipped event', () {
+      final UserProgressState stored = storeThen(
+        base,
+        () => upserter.upsertChunk(chunk('2.0.0', 'active', t0 + 5 * day)),
+      );
+      final List<ReviewEvent> events = <ReviewEvent>[...base, skipped(10, t0 + 6 * day)];
+
+      final UserProgressState result = full(events, 'active', stored);
+
+      expect(result.needsRecheck, isTrue);
+      expect(
+        result,
+        engine.replayChunk(events, paramSets, 0.90).copyWith(needsRecheck: true),
+      );
+    });
+
+    test('Fund 2 needs_recheck survives a late rating older than or equal to updated_at_utc', () {
+      final UserProgressState stored = storeThen(
+        base,
+        () => upserter.upsertChunk(chunk('2.0.0', 'active', t0 + 5 * day)),
+      );
+      expect(stored.updatedAtUtc, t0 + 5 * day);
+
+      for (final int lateTs in <int>[t0 + 4 * day, t0 + 5 * day]) {
+        final List<ReviewEvent> events = <ReviewEvent>[...base, good(10, lateTs)];
+
+        final UserProgressState result = full(events, 'active', stored);
+
+        expect(result.needsRecheck, isTrue, reason: 'late rating at $lateTs');
+        expect(
+          result,
+          engine
+              .replayChunk(events, paramSets, 0.90)
+              .copyWith(needsRecheck: true, updatedAtUtc: t0 + 5 * day),
+        );
+      }
+    });
+
+    test('Fund 2 needs_recheck survives a newer rating without effect on a LEECH_PAUSED card', () {
+      final List<ReviewEvent> leechEvents = <ReviewEvent>[
+        ...base.take(2),
+        for (int k = 1; k <= 4; k++)
+          makeEvent(
+            3 + k,
+            phase: ReviewPhase.srsRecall,
+            outcome: ReviewOutcome.failed,
+            ts: t0 + k * day,
+            rating: FsrsRating.again,
+          ),
+      ];
+      final UserProgressState stored = storeThen(
+        leechEvents,
+        () => upserter.upsertChunk(chunk('2.0.0', 'active', t0 + 5 * day)),
+      );
+      expect(stored.lifecycleState, LifecycleState.leechPaused);
+      final List<ReviewEvent> events = <ReviewEvent>[...leechEvents, good(10, t0 + 10 * day)];
+
+      final UserProgressState result = full(events, 'active', stored);
+
+      expect(result.lifecycleState, LifecycleState.leechPaused);
+      expect(result.needsRecheck, isTrue);
+    });
+
+    test('Fund 2 a newer effective rating clears needs_recheck', () {
+      final UserProgressState stored = storeThen(
+        base,
+        () => upserter.upsertChunk(chunk('2.0.0', 'active', t0 + 5 * day)),
+      );
+      expect(stored.needsRecheck, isTrue);
+      expect(stored.learningStepIndex, greaterThanOrEqualTo(1));
+      final List<ReviewEvent> events = <ReviewEvent>[...base, good(10, t0 + 6 * day)];
+
+      final UserProgressState result = full(events, 'active', stored);
+
+      expect(result.needsRecheck, isFalse);
+      expect(result, engine.replayChunk(events, paramSets, 0.90));
+    });
+
+    test('Fund 2 the order of the passed events does not change the result', () {
+      final UserProgressState stored = storeThen(
+        base,
+        () => upserter.upsertChunk(chunk('2.0.0', 'active', t0 + 5 * day)),
+      );
+      final List<ReviewEvent> events = <ReviewEvent>[
+        ...base,
+        good(10, t0 + 4 * day, deviceId: 'dev_b'),
+        skipped(11, t0 + 5 * day, deviceId: 'dev_b'),
+        skipped(12, t0 + 6 * day, deviceId: 'dev_b'),
+        good(13, t0 + 6 * day, deviceId: 'dev_c'),
+        base[1],
+      ];
+      final UserProgressState expected = full(events, 'draft', stored);
+
+      final math.Random random = math.Random(42);
+      for (int i = 0; i < 20; i++) {
+        final List<ReviewEvent> shuffled = List<ReviewEvent>.of(events)..shuffle(random);
+        expect(full(shuffled, 'draft', stored), expected);
+      }
+      expect(full(events.reversed.toList(), 'draft', stored), expected);
+    });
+
+    test('Fund 2 without a stored state needs_recheck is false and archived still yields ARCHIVED', () {
+      expect(full(base, 'active', null), eventState);
+      expect(full(base, 'draft', null), eventState);
+      expect(
+        full(base, 'archived', null),
+        eventState.copyWith(lifecycleState: LifecycleState.archived),
+      );
+    });
+
+    test('Fund 2 unknown chunkStatus, foreign storedState and empty events throw ArgumentError', () {
+      expect(() => full(base, 'deleted', null), throwsArgumentError);
+      expect(
+        () => full(base, 'active', eventState.copyWith(chunkId: 'chk_other')),
+        throwsArgumentError,
+      );
+      expect(() => full(const <ReviewEvent>[], 'active', null), throwsArgumentError);
+      expect(() => full(const <ReviewEvent>[], 'active', eventState), throwsArgumentError);
     });
   });
 }
