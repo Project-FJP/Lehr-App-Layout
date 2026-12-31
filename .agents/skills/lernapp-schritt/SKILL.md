@@ -1,6 +1,6 @@
 ---
 name: lernapp-schritt
-description: Setzt einen Schritt 06 bis 16 der LernApp-Serie um oder nimmt ihn ab. Nutzen, wenn eine Schrittnummer genannt wird, zum Beispiel „Schritt 07“ oder „nächster Schritt“.
+description: Setzt einen Schritt 06 bis 16 (auch 09b) der LernApp-Serie um oder nimmt ihn ab. Nutzen, wenn eine Schrittnummer genannt wird, zum Beispiel „Schritt 07“ oder „nächster Schritt“.
 ---
 
 # Ein Schritt der LernApp-Serie

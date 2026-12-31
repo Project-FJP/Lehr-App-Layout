@@ -9,7 +9,7 @@ Behebe MITTEL-7 und NIEDRIG-1 aus dem Nachaudit. Es gelten die Regeln aus [Runde
 - **Fix:**
   - `_compareLww` vergleicht bei Gleichstand zuletzt den Inhalt in fester Feldreihenfolge.
   - Die Standard-`historyId` wird aus dem Inhalt der unterlegenen Fassung abgeleitet, zum Beispiel per UUID v5 aus dem vorhandenen Paket. `archivedAtUtc` gehört nicht hinein, weil es bei jedem Import anders ist.
-  - Beim Speichern muss eine schon vorhandene `historyId` ignoriert werden. Das betrifft den Datenzugriff aus Lücke 1 in [STAND.md](../STAND.md).
+  - Beim Speichern muss eine schon vorhandene `historyId` ignoriert werden. Das betrifft `ProfileRepository` aus Schritt 09b.
 - **Tests:** Vorlage Zeilen 419–457
 - **Spec, Teil 1.3:** Die Regel `(updatedAtUtc, deviceId)` um „bei Gleichstand entscheidet der Inhalt in fester Feldreihenfolge“ ergänzen und die abgeleitete `historyId` festhalten.
 

@@ -3,7 +3,7 @@
 Geprüft am 31.12.2026 mit Flutter 3.50.4 und Dart 3.14.4 unter Linux.
 
 - `package:flutter/material.dart` ist seit 3.50 veraltet. `flutter analyze` meldet dafür `deprecated_member_use` und gilt damit als fehlgeschlagen. Selbst nachgestellt. ([Ankündigung](https://flutter.dev/blog/whats-new-in-flutter-3-50), [Migration](https://docs.flutter.dev/release/breaking-changes/material-ui-and-cupertino-ui))
-- Ersatz: `flutter pub add material_ui`, Import `package:material_ui/material_ui.dart`. Version 1.14.0 passt zu den vorhandenen Paketen und zieht nur `flutter_localizations` und `intl` nach.
+- Ersatz seit dem 31.12.2026 im Projekt: `material_ui`, Import `package:material_ui/material_ui.dart`. Version 1.14.0 passt zu den vorhandenen Paketen und zieht nur `flutter_localizations` und `intl` nach.
 - Einen Termin für die Entfernung nennen die Seiten nicht.
 - Nicht zusammen mit `flutter/material.dart` importieren. Theme und Lokalisierung sind getrennte Klassen.
 

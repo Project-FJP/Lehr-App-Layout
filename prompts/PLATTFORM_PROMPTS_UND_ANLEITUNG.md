@@ -12,7 +12,7 @@
 
 | Werkzeug | Hauptaufgabe | Warum hier? |
 |---|---|---|
-| **Antigravity** *(Haupt-Bauplatz)* | Umsetzung aller 16 Schritte in 4 Etappen (`01–05`, `06–09`, `10–13`, `14–16`), Tests & Commits | Hat `Flutter 3.50`, `Dart 3.14`, natives `SQLCipher 4.5.6`, direkten Repo-Zugriff und Git-Push bereits fertig eingerichtet. |
+| **Antigravity** *(Haupt-Bauplatz)* | Umsetzung aller 16 Schritte in 4 Etappen (`01–05`, `06–09b`, `10–13`, `14–16`), Tests & Commits | Hat `Flutter 3.50`, `Dart 3.14`, natives `SQLCipher 4.5.6`, direkten Repo-Zugriff und Git-Push bereits fertig eingerichtet. |
 | **Claude Code** *(Unabhängiger Auditor)* | Striktes Read-Only-Gegenaudit nach Schritt `05` und nach Schritt `16` | Findet Sicherheits-, FSRS- und Logikfehler mit frischem Blick, ohne das 5-Stunden-Pro-Kontingent für Boilerplate zu verbrauchen. |
 | **Google AI Studio** *(Großkontext-Prüfer & Fallback)* | Optionaler Vorab-Konsistenzcheck von `SPEC_V4.md` gegen die 16 Schritte | Großes Kontextfenster für Gesamtdokument-Prüfung ohne Compiler; bei Bedarf auch Einzel-Schritt-Fallback. |
 
@@ -47,13 +47,13 @@
    - **`FREIGABEFÄHIG`:** Direkt weiter mit Phase 3.
    - **`NUR NACH KORREKTUR` / `NICHT TRAGFÄHIG`:** Kopiere die komplette Audit-Ausgabe, wechsle zurück zu Antigravity, füge **Prompt 1B** ein und setze den Audit-Bericht in `<audit_bericht>` ein. Antigravity prüft jeden Punkt technisch gegen `SPEC_V4.md`, schreibt reproduzierende Tests für berechtigte `KRITISCH`-/`HOCH`-Befunde, behebt sie und committet (`fix(audit): ...`). Danach erneut pushen.
 
-### Phase 3 — Etappe 2 (`06 bis 09`) & Etappe 3 (`10 bis 13`) in Antigravity
+### Phase 3 — Etappe 2 (`06 bis 09b`) & Etappe 3 (`10 bis 13`) in Antigravity
 
 *(Starte für maximal sauberen Kontext idealerweise für jede Etappe einen **neuen Chat** im selben Projekt `Lehr-App-Layout` – die Umgebung installiert SQLCipher & GTK3 dank `.agents/environment.json` automatisch.)*
 
-1. **Etappe 2 (`06 bis 09` – Wissensgraph-DAG, Sekunden-Session-Budgeter, alle 9 Lernspiele):**
-   - Starte **Prompt 1A** mit `06 bis 09`.
-   - Prüfe das grüne Abnahme-Protokoll (inkl. `UT-02`, `UT-03`, `IT-02`) und bestätige den Push auf GitHub.
+1. **Etappe 2 (`06 bis 09b` – Wissensgraph-DAG, Sekunden-Session-Budgeter, alle 9 Lernspiele, Datenzugriff):**
+   - Starte **Prompt 1A** mit `06 bis 09b`.
+   - Prüfe das grüne Abnahme-Protokoll (inkl. `UT-02`, `UT-03`, `IT-02`, `IT-05`) und bestätige den Push auf GitHub.
 2. **Etappe 3 (`10 bis 13` – MD3-Oberfläche Zone A & ablenkungsfreie Fokus-Zone B inkl. barrierefreier Spiel-Widgets):**
    - Starte **Prompt 1A** mit `10 bis 13`.
    - Prüfe das grüne Abnahme-Protokoll (inkl. `IT-04`) und bestätige den Push auf GitHub.
@@ -84,7 +84,7 @@ flutter run -d linux   # alternativ: -d windows | -d macos | -d chrome | <Gerät
 
 ### Praxis-Tipps zu Quotas, Fehlern & Fallbacks
 
-- **5-Stunden-Quota schonen:** Die Aufteilung in 4 Etappen (`01–05`, `06–09`, `10–13`, `14–16`) verhindert lange Kontextketten und teure Wiederholungen. Vor einer großen Etappe kurz *Settings → Usage* prüfen.
+- **5-Stunden-Quota schonen:** Die Aufteilung in 4 Etappen (`01–05`, `06–09b`, `10–13`, `14–16`) verhindert lange Kontextketten und teure Wiederholungen. Vor einer großen Etappe kurz *Settings → Usage* prüfen.
 - **Wenn ein Schritt zweimal fehlschlägt:** Nicht raten lassen – prüfen, ob ein Satz in `SPEC_V4.md` zweideutig ist, kurz klären und gezielt fortfahren.
 - **Wann Google AI Studio Prompt 3C nutzen?** Nur als manueller Fallback für einen einzelnen isolierten Schritt, indem du die in `ABNAHME_SERIE_16_SCHRITTE.md` genannten `Kontext-Referenzen` in `<kontext_referenzen_nur_lesen>` kopierst.
 
@@ -100,7 +100,7 @@ flutter run -d linux   # alternativ: -d windows | -d macos | -d chrome | <Gerät
 - **Eingebundene, verifizierte Skills:**
   - *Prompt 1A:* `test-driven-development` → `executing-plans` → `verification-before-completion` → `code-review`
   - *Prompt 1B:* `receiving-code-review` → `test-driven-development` → `verification-before-completion`
-- **Empfohlene Etappen für `[PLATZHALTER]`:** `01 bis 05` · `06 bis 09` · `10 bis 13` · `14 bis 16`.
+- **Empfohlene Etappen für `[PLATZHALTER]`:** `01 bis 05` · `06 bis 09b` · `10 bis 13` · `14 bis 16`.
 
 ### Prompt 1A — Etappen-Umsetzung & Grün-Verifikation in Antigravity
 
@@ -122,7 +122,7 @@ Harte Leitplanken & Schnittstellen-Vertrag:
 - Paketname in `pubspec.yaml` ist exakt `lernapp`; interne Imports nutzen ausschließlich `package:lernapp/...` (Ausnahme ab Schritt 15: relativer Test-Import `../../tool/content_linter.dart`).
 - Dart-Bezeichner strikt `camelCase`, SQLite-/JSON-/YAML-Schlüssel exakt `snake_case` gemäß `SPEC_V4.md` über `toMap()` / `fromMap()`.
 - Zeit-Einheiten niemals mischen: Alle `*_utc` / `*Utc`-Werte sind `int` Unix-Epoch-Sekunden (UTC); alle `*_ms` / `*Ms`-Werte sind `int` Millisekunden.
-- Ausschließlich die in Schritt 01 deklarierten Pakete (`flutter`, `sqlite3`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `flutter_test`) plus Dart-/Flutter-SDK nutzen.
+- Ausschließlich die in Schritt 01 deklarierten Pakete (`flutter`, `sqlite3`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `material_ui`, `flutter_test`) plus Dart-/Flutter-SDK nutzen.
 - Null Platzhalter, keine `TODO`-Kommentare, kein `DateTime.now()` in FSRS-/Replay-Pfaden, kein `ON DELETE CASCADE` auf Nutzertabellen, kein `INSERT OR REPLACE` beim Content-Upsert.
 - Bearbeite pro Schritt ausschließlich dessen definierte Zieldateien; bestehende Dateien aus früheren Schritten nur dann anfassen, wenn ein echter Widerspruch zu `SPEC_V4.md` vorliegt (Entscheidung explizit protokollieren).
 
@@ -231,7 +231,7 @@ Für JEDEN Auftrag gelten ausnahmslos diese Betriebsregeln:
    - Paketname in `pubspec.yaml`: exakt `lernapp` -> alle internen Imports über `package:lernapp/...` (Ausnahme in Schritt 15: relativer Test-Import `../../tool/content_linter.dart`).
    - Namens-Mapping: Dart-Klassen/-Felder strikt `camelCase` (z. B. `timestampUtc`, `lastReviewUtc`, `nextReviewUtc`, `fsrsRating`, `elaborationTimeMs`, `needsRecheck`, `lapsesSinceLeech`), SQLite-Spalten und JSON-/YAML-Keys exakt `snake_case` laut `SPEC_V4.md` via `toMap()` / `fromMap()`.
    - Zeit-Einheiten: Alle `*_utc` / `*Utc`-Felder sind `int` Unix-Epoch-Sekunden (UTC); alle `*_ms` / `*Ms`-Felder sind `int` Millisekunden.
-   - Abhängigkeiten: Ausschließlich Pakete aus Schritt 01 (`flutter`, `sqlite3`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `flutter_test`) plus Dart-/Flutter-SDK (`dart:io` `HttpClient`, `MethodChannel`) verwenden.
+   - Abhängigkeiten: Ausschließlich Pakete aus Schritt 01 (`flutter`, `sqlite3`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `material_ui`, `flutter_test`) plus Dart-/Flutter-SDK (`dart:io` `HttpClient`, `MethodChannel`) verwenden.
 3. ERST ABNAHME, DANN VOLLSTÄNDIGER CODE:
    - Gib zuerst ein ultrakompaktes Prüf-Protokoll aus (`FREIGABEFÄHIG` oder `KORREKTUR / NEUANLAGE NÖTIG` + konkrete Befunde).
    - Gib direkt darunter für jede fehlende oder zu korrigierende Zieldatei den zu 100 % vollständigen, sofort kompilierbaren Code mit exaktem Dateipfad als Überschrift aus (bei fehlerfreien Bestandsdateien nur: `DATEI UNVERÄNDERT FREIGEGEBEN: <Pfad>`).

@@ -13,7 +13,7 @@ Flutter-App `lernapp`, Offline-First, SQLCipher. `SPEC_V4.md` bestimmt das Verha
 Lies eine Quelldatei erst dann ganz, wenn du sie änderst oder ihr Rumpf zählt.
 
 Weitere Dateien:
-- `docs/agent/STAND.md`: vor jedem neuen Arbeitspaket lesen. Reihenfolge, offene Entscheidungen, bekannte Lücken.
+- `docs/agent/STAND.md`: vor jedem neuen Arbeitspaket lesen. Reihenfolge, Entscheidungen, bekannte Lücken.
 - `docs/agent/auftraege/`: fertige Aufträge für die offenen Audit-Funde.
 - `docs/agent/recherche/`: geprüfte Ergebnisse mit Quelle und Datum. Vor einer Websuche hier nachsehen.
 

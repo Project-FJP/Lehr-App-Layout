@@ -18,15 +18,15 @@ void main(List<String> args) {
   stdout.encoding = utf8;
   stderr.encoding = utf8;
   try {
-    if (args.length == 1 && RegExp(r'^\d{1,2}$').hasMatch(args.single)) {
-      stdout.write(stepContext(int.parse(args.single)));
+    if (args.length == 1 && RegExp(r'^\d{1,2}b?$').hasMatch(args.single)) {
+      stdout.write(stepContext(args.single));
     } else if (args.length > 1 && args.first == 'spec') {
       stdout.write(args.skip(1).map(specSection).join('\n'));
     } else if (args.length > 1 && args.first == 'api') {
       stdout.write(args.skip(1).expand(_dartFiles).map(_apiBlock).join('\n'));
     } else {
       throw const FormatException(
-        'Aufruf: dart tool/kontext.dart <01-16> | spec <Teil>... | api <Pfad>...',
+        'Aufruf: dart tool/kontext.dart <01-16 oder 09b> | spec <Teil>... | api <Pfad>...',
       );
     }
   } on FormatException catch (e) {
@@ -44,8 +44,8 @@ String _read(String path) {
 }
 
 /// Auftrag, Hinweise, Spec-Teile und Signaturen für [step].
-String stepContext(int step) {
-  final String number = step.toString().padLeft(2, '0');
+String stepContext(String step) {
+  final String number = step.padLeft(step.endsWith('b') ? 3 : 2, '0');
   final String series = _read(_seriesPath);
   final RegExpMatch? match = RegExp(
     '^## Schritt $number/16 .*?\n```text\n(.*?)\n```',

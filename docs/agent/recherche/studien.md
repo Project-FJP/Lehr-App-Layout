@@ -13,12 +13,12 @@ Geprüft am 31.12.2026 an Abstract, Pressemitteilung und Verlagsseite. Den Vollt
 
 Textvorschlag: „Nach 12 Wochen Radtraining stieg BDNF direkt nach Belastung stärker an, der Ruhewert blieb gleich. Der Anstieg hing mit der Aktivität im Stirnhirn bei Aufmerksamkeitsaufgaben zusammen, bei der Gedächtnisaufgabe nicht. Kleine Studie mit 23 Personen.“
 
-## Wen et al. 2026: Zitat ist nur ein Kongress-Abstract
+## Wen et al. 2026: Zitat ersetzt
 
-- Der Titel aus Teil 7.1 steht im Abstractband des Kongresses World Sleep 2025, erschienen als Sonderheft von Sleep Medicine 138. ([Hinweis](https://worldsleepsociety.org/singapore-2025-publications/), [Abstractband](https://worldsleepsociety.org/wp-content/uploads/2026/02/World-Sleep-2025_Abstracts_02032026.pdf))
-- Ein solches Abstract ist kein vollständig begutachteter Artikel. `peer_reviewed: 1` ist dafür nicht belegt und verstößt gegen den eigenen Anspruch aus Teil 0.2.
+- Die frühere Fassung der Spezifikation zitierte einen Titel, der nur ein Kongress-Abstract ist. Er steht im Abstractband des Kongresses World Sleep 2025, erschienen als Sonderheft von Sleep Medicine 138. ([Hinweis](https://worldsleepsociety.org/singapore-2025-publications/), [Abstractband](https://worldsleepsociety.org/wp-content/uploads/2026/02/World-Sleep-2025_Abstracts_02032026.pdf))
+- Ein solches Abstract ist kein vollständig begutachteter Artikel. `peer_reviewed: 1` war dafür nicht belegt.
 - **Volltext derselben Gruppe:** Wen Y, Wei W, Huang H, He X, Chen Q, Zhong Q, Zhao M: *Short-Term Exercise Ameliorates Cognitive Deficits and Upregulates the Hippocampal BDNF Pathway in Rats with Chronic Sleep Deprivation*, Brain, Behavior, & Immunity – Health, 2026, Artikel 101237, DOI `10.1016/j.bbih.2026.101237`. ([Verlagsseite](https://www.sciencedirect.com/science/article/pii/S2666354626000700))
 - 18 männliche Wistar-Ratten, sechs je Gruppe. `animal_preclinical` passt.
 - Eine Woche Laufband während chronischem Schlafentzug: besseres Umlernen im Wasserlabyrinth, BDNF teilweise erholt, aber unter dem Wert der Kontrollgruppe.
 
-Vorschlag: das Zitat in Teil 5.3 (Regel 08), Teil 7.1 und Schritt 15 durch den Volltext ersetzen. Der Name „Wen et al. 2026“ bleibt gleich, Regel 13 also auch.
+Teil 7.1 und Schritt 15 nennen seit dem 31.12.2026 den Volltext.
