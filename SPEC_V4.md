@@ -2,7 +2,7 @@
 
 > **Status:** Verbindliche alleinige Quelle der Wahrheit (Single Source of Truth) für alle 16 Schritte in `prompts/ABNAHME_SERIE_16_SCHRITTE.md`  
 > **Repository:** `https://github.com/Project-FJP/Lehr-App-Layout`  
-> **Ziel-Stack:** Flutter 3.50+ / Dart 3.14+ (Material Design 3), natives SQLCipher (`sqlite3` + `sqlcipher_flutter_libs`), Offline-First  
+> **Ziel-Stack:** Flutter 3.50+ / Dart 3.14+ (Material Design 3), natives SQLCipher (`sqlite3` 3.x mit Build-Hook `source: sqlcipher4`), Offline-First  
 > **Stand:** 30. Dezember 2026
 
 ---
@@ -21,8 +21,14 @@ Verbindliche technische Verträge (gelten für alle 71 Zieldateien der Schritte 
    - Einzige Ausnahme: Tests dürfen das CLI-Tool `tool/content_linter.dart` über den relativen Pfad `../../tool/content_linter.dart` importieren.
 2. **Zulässige Abhängigkeiten (Minimal-Prinzip, kein Bloat):**
    - `flutter` (SDK, Material Design 3)
-   - `sqlite3` (Dart FFI)
-   - `sqlcipher_flutter_libs` (SQLCipher-Laufzeit für App & Linux-Headless-Tests gegen `libsqlcipher.so`)
+   - `sqlite3` (`^3.9.5`, Dart FFI; liefert die SQLCipher-Laufzeit für App & Headless-Tests über den Build-Hook, dafür in `pubspec.yaml` auf oberster Ebene zwingend:)
+     ```yaml
+     hooks:
+       user_defines:
+         sqlite3:
+           source: sqlcipher4
+     ```
+     Ohne diesen Eintrag lädt `sqlite3` unverschlüsseltes SQLite. `sqlcipher_flutter_libs` ist **verboten** (ab `0.7.0+eol` ohne Funktion, durch `sqlite3` 3.x ersetzt).
    - `cryptography` (Argon2id + AES-256-GCM + SHA-256)
    - `path`
    - `path_provider`
@@ -73,7 +79,8 @@ Die Inhalte gliedern sich hierarchisch in `Domain` → `Module` → `ConceptNode
 Bei **jeder** Datenbankverbindung gelten zwingend:
 - `PRAGMA foreign_keys = ON;`
 - Im Produktionsmodus (`requireEncryption: true`): Übergabe des Schlüssels (`PRAGMA key = ...;`) und anschließende Verifikation über `PRAGMA cipher_version;`. Liefert `PRAGMA cipher_version;` ein leeres Ergebnis oder `null`, muss `AppDatabase` zwingend eine `DatabaseSecurityException` werfen und die Verbindung sofort schließen.
-- Für Headless-Tests ist ein `DatabaseFactoryPort` injizierbar (z. B. In-Memory-SQLite für reine Logik-Tests sowie System-`libsqlcipher.so` / `sqlcipher_flutter_libs` für Verschlüsselungs-Tests).
+- Für Headless-Tests ist ein `DatabaseFactoryPort` injizierbar (z. B. In-Memory-SQLite für reine Logik-Tests sowie das über `source: sqlcipher4` gebündelte SQLCipher für Verschlüsselungs-Tests).
+- Mindestens ein nicht gemockter Verschlüsselungs-Test arbeitet mit einer echten Datei und beweist: `PRAGMA cipher_version;` ist nicht leer, die Datei beginnt nicht mit `SQLite format 3`, ein falscher Schlüssel wird abgelehnt.
 
 #### Verbindliche Lebenszyklus- & Schutzregeln für Fremdschlüssel
 - **KEIN `ON DELETE CASCADE` auf Nutzertabellen!** Alle Foreign Keys von `user_progress_state`, `mnemonic_card_state`, `mnemonic_card_history` und `review_events` auf `micro_chunks(chunk_id)` stehen zwingend auf **`ON DELETE RESTRICT`**.
