@@ -73,7 +73,6 @@ class BackupService {
   static const int _minParallelism = 1;
   static const int _maxParallelism = 8;
   static const List<String> _sidecarSuffixes = <String>['-wal', '-shm', '-journal'];
-  static final List<int> _sqlitePlaintextHeader = utf8.encode('SQLite format 3');
 
   static final RegExp _snapshotPattern =
       RegExp(r'^pre_update_(\d+)_(\d{3})\.db\.bak$');
@@ -114,29 +113,17 @@ class BackupService {
         zones.requiresPassphraseUnlock || zones.isPortable;
     final String? databaseKeyForPayload;
     final bool isPassphraseUnlockBackup;
-    final String? verificationKey;
+    final String verificationKey;
 
     if (isPortableMode) {
-      if (databasePassphrase != null && databasePassphrase.isEmpty) {
+      if (databasePassphrase == null || databasePassphrase.isEmpty) {
         throw const BackupVerificationException(
-          'Database passphrase must not be empty when provided.',
+          'Database passphrase is required for a portable backup export.',
         );
       }
       databaseKeyForPayload = null;
       isPassphraseUnlockBackup = true;
       verificationKey = databasePassphrase;
-      if (verificationKey == null) {
-        if (dbBytes.isEmpty) {
-          throw const BackupVerificationException(
-            'Database file is empty; export aborted.',
-          );
-        }
-        if (_startsWithBytes(dbBytes, _sqlitePlaintextHeader)) {
-          throw const BackupVerificationException(
-            'Portable backup must contain an encrypted SQLCipher database.',
-          );
-        }
-      }
     } else {
       final String? keyringKey =
           await keyringStore.read(KeyringKeys.databaseKey);
@@ -150,43 +137,41 @@ class BackupService {
       verificationKey = keyringKey;
     }
 
-    if (verificationKey != null) {
-      if (dbBytes.isEmpty) {
-        throw const BackupVerificationException(
-          'Database file is empty; export aborted.',
-        );
-      }
-      final Directory verifyDir =
-          Directory.systemTemp.createTempSync('lernapp_export_verify_');
+    if (dbBytes.isEmpty) {
+      throw const BackupVerificationException(
+        'Database file is empty; export aborted.',
+      );
+    }
+    final Directory verifyDir =
+        Directory.systemTemp.createTempSync('lernapp_export_verify_');
+    try {
+      final File verifyFile = File(p.join(verifyDir.path, 'verify.db'));
+      await verifyFile.writeAsBytes(dbBytes, flush: true);
+      AppDatabase? verifyDb;
       try {
-        final File verifyFile = File(p.join(verifyDir.path, 'verify.db'));
-        await verifyFile.writeAsBytes(dbBytes, flush: true);
-        AppDatabase? verifyDb;
-        try {
-          verifyDb = AppDatabase.open(
-            path: verifyFile.path,
-            encryptionKey: verificationKey,
-            requireEncryption: true,
-            factory: _databaseFactory,
-          );
-          _verifyIntegrity(
-            verifyDb,
-            'Database file failed PRAGMA integrity_check; export aborted.',
-          );
-        } on BackupVerificationException {
-          rethrow;
-        } catch (e) {
-          throw BackupVerificationException(
-            'Database file failed key or integrity verification; export aborted.',
-            cause: e,
-          );
-        } finally {
-          verifyDb?.close();
-        }
+        verifyDb = AppDatabase.open(
+          path: verifyFile.path,
+          encryptionKey: verificationKey,
+          requireEncryption: true,
+          factory: _databaseFactory,
+        );
+        _verifyIntegrity(
+          verifyDb,
+          'Database file failed PRAGMA integrity_check; export aborted.',
+        );
+      } on BackupVerificationException {
+        rethrow;
+      } catch (e) {
+        throw BackupVerificationException(
+          'Database file failed key or integrity verification; export aborted.',
+          cause: e,
+        );
       } finally {
-        if (verifyDir.existsSync()) {
-          verifyDir.deleteSync(recursive: true);
-        }
+        verifyDb?.close();
+      }
+    } finally {
+      if (verifyDir.existsSync()) {
+        verifyDir.deleteSync(recursive: true);
       }
     }
 
@@ -473,7 +458,7 @@ class BackupService {
       );
     }
 
-    final String? verificationKey;
+    final String verificationKey;
     final String? rekeyToPassphrase;
     final String? keyToStore;
     if (!manifestRequiresPassphrase && !targetIsPortable) {
@@ -490,20 +475,14 @@ class BackupService {
       rekeyToPassphrase = databasePassphrase;
       keyToStore = null;
     } else if (manifestRequiresPassphrase && targetIsPortable) {
-      if (databasePassphrase != null) {
-        verificationKey = databasePassphrase;
-        rekeyToPassphrase = null;
-        keyToStore = null;
-      } else {
-        if (_startsWithBytes(restoredDbBytes, _sqlitePlaintextHeader)) {
-          throw const BackupVerificationException(
-            'Passphrase-unlock backup must contain an encrypted SQLCipher database.',
-          );
-        }
-        verificationKey = null;
-        rekeyToPassphrase = null;
-        keyToStore = null;
+      if (databasePassphrase == null || databasePassphrase.isEmpty) {
+        throw const BackupVerificationException(
+          'Database passphrase is required to restore a passphrase-unlock backup into portable mode.',
+        );
       }
+      verificationKey = databasePassphrase;
+      rekeyToPassphrase = null;
+      keyToStore = null;
     } else {
       if (databasePassphrase == null) {
         throw const BackupVerificationException(
@@ -520,54 +499,52 @@ class BackupService {
     try {
       await tempDbFile.writeAsBytes(restoredDbBytes, flush: true);
 
-      if (verificationKey != null) {
-        AppDatabase? candidateDb;
-        try {
+      AppDatabase? candidateDb;
+      try {
+        candidateDb = AppDatabase.open(
+          path: tempDbFile.path,
+          encryptionKey: verificationKey,
+          requireEncryption: true,
+          factory: _databaseFactory,
+        );
+        _verifyIntegrity(
+          candidateDb,
+          'Restored database failed PRAGMA integrity_check.',
+        );
+
+        if (rekeyToPassphrase != null) {
+          if (rekeyToPassphrase.contains('\u0000')) {
+            throw const BackupVerificationException(
+              'Database passphrase must not contain NUL characters.',
+            );
+          }
+          final String escapedRekey = rekeyToPassphrase.replaceAll("'", "''");
+          candidateDb.execute("PRAGMA rekey = '$escapedRekey';");
+          candidateDb.close();
+          candidateDb = null;
+          _deleteSidecars(tempDbFile.path);
+
           candidateDb = AppDatabase.open(
             path: tempDbFile.path,
-            encryptionKey: verificationKey,
+            encryptionKey: rekeyToPassphrase,
             requireEncryption: true,
             factory: _databaseFactory,
           );
           _verifyIntegrity(
             candidateDb,
-            'Restored database failed PRAGMA integrity_check.',
+            'Rekeyed database failed PRAGMA integrity_check.',
           );
-
-          if (rekeyToPassphrase != null) {
-            if (rekeyToPassphrase.contains('\u0000')) {
-              throw const BackupVerificationException(
-                'Database passphrase must not contain NUL characters.',
-              );
-            }
-            final String escapedRekey = rekeyToPassphrase.replaceAll("'", "''");
-            candidateDb.execute("PRAGMA rekey = '$escapedRekey';");
-            candidateDb.close();
-            candidateDb = null;
-            _deleteSidecars(tempDbFile.path);
-
-            candidateDb = AppDatabase.open(
-              path: tempDbFile.path,
-              encryptionKey: rekeyToPassphrase,
-              requireEncryption: true,
-              factory: _databaseFactory,
-            );
-            _verifyIntegrity(
-              candidateDb,
-              'Rekeyed database failed PRAGMA integrity_check.',
-            );
-          }
-        } on BackupVerificationException {
-          rethrow;
-        } catch (e) {
-          throw BackupVerificationException(
-            'Restored database failed verification.',
-            cause: e,
-          );
-        } finally {
-          candidateDb?.close();
-          _deleteSidecars(tempDbFile.path);
         }
+      } on BackupVerificationException {
+        rethrow;
+      } catch (e) {
+        throw BackupVerificationException(
+          'Restored database failed verification.',
+          cause: e,
+        );
+      } finally {
+        candidateDb?.close();
+        _deleteSidecars(tempDbFile.path);
       }
 
       final String? previousKey = keyToStore != null
@@ -764,14 +741,6 @@ class BackupService {
       file.deleteSync();
     }
     _deleteSidecars(basePath);
-  }
-
-  static bool _startsWithBytes(Uint8List haystack, List<int> prefix) {
-    if (haystack.length < prefix.length) return false;
-    for (int i = 0; i < prefix.length; i++) {
-      if (haystack[i] != prefix[i]) return false;
-    }
-    return true;
   }
 
   static void _verifyIntegrity(AppDatabase db, String failureMessage) {
