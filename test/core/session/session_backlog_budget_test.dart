@@ -220,12 +220,31 @@ void main() {
       expect(queue.totalSeconds, 30 + 20 + 105 + 20 + 65 + 85);
     });
 
-    test('ignores cards that are not due, locked, mastered or archived', () {
+    test('plans due mastered cards like due SRS cards', () {
+      final SessionQueue queue = _build(<SessionCandidate>[
+        _card('srs', r: 0.80, seconds: 30),
+        _card('mastered', state: LifecycleState.mastered, r: 0.89, seconds: 40),
+      ]);
+      expect(
+        queue.items.map((SessionQueueItem i) => (i.kind, i.chunkIds.single)),
+        <(SessionItemKind, String)>[
+          (SessionItemKind.srsRecall, 'mastered'),
+          (SessionItemKind.srsRecall, 'srs'),
+        ],
+      );
+      expect(queue.overdueSeconds, 70);
+    });
+
+    test('ignores cards that are not due, locked or archived', () {
       final SessionQueue queue = _build(<SessionCandidate>[
         _card('future', dueAt: _now + 1),
         _card('future_step', step: 0, dueAt: _now + 1),
         _card('locked', state: LifecycleState.locked),
-        _card('mastered', state: LifecycleState.mastered),
+        _card(
+          'future_mastered',
+          state: LifecycleState.mastered,
+          dueAt: _now + 1,
+        ),
         _card('archived', state: LifecycleState.archived),
       ]);
       expect(queue.items, isEmpty);

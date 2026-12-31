@@ -76,7 +76,7 @@ class SessionQueue {
   final List<SessionQueueItem> items;
   final int budgetSeconds;
 
-  /// Estimated time of all due SRS cards, including those that did not fit.
+  /// Estimated time of all due SRS and mastered cards, including those that did not fit.
   final int overdueSeconds;
 
   int get totalSeconds => items.fold<int>(
@@ -126,7 +126,7 @@ class SessionQueueBuilder {
       final UserProgressState progress = candidate.progress;
       final int? nextReviewUtc = progress.nextReviewUtc;
       switch (progress.lifecycleState) {
-        case LifecycleState.inSrs:
+        case LifecycleState.inSrs || LifecycleState.mastered:
           if (nextReviewUtc != null && nextReviewUtc <= nowUtc) {
             (progress.learningStepIndex == 0 ? dueLearningSteps : dueSrs)
                 .add(candidate);
