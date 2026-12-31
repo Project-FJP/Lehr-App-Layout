@@ -8,6 +8,7 @@ import 'package:lernapp/core/config/app_zones.dart';
 import 'package:lernapp/core/db/app_database.dart';
 import 'package:lernapp/core/security/keyring_store.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/common.dart';
 
 /// Thrown when `.lernbackup` creation, integrity verification, or decryption fails.
 ///
@@ -58,7 +59,9 @@ class BackupService {
   BackupService({
     this.kdfConfig = Argon2idConfig.owaspDefault,
     int Function()? nowUtcSeconds,
-  }) : _nowUtcSeconds = nowUtcSeconds ?? _defaultNowUtcSeconds;
+    DatabaseFactoryPort databaseFactory = const NativeSqlite3DatabaseFactory(),
+  })  : _nowUtcSeconds = nowUtcSeconds ?? _defaultNowUtcSeconds,
+        _databaseFactory = databaseFactory;
 
   static const int _formatVersion = 1;
   static const int _saltLengthBytes = 16;
@@ -69,12 +72,15 @@ class BackupService {
   static const int _maxIterations = 20;
   static const int _minParallelism = 1;
   static const int _maxParallelism = 8;
+  static const List<String> _sidecarSuffixes = <String>['-wal', '-shm', '-journal'];
+  static final List<int> _sqlitePlaintextHeader = utf8.encode('SQLite format 3');
 
   static final RegExp _snapshotPattern =
       RegExp(r'^pre_update_(\d+)_(\d{3})\.db\.bak$');
 
   final Argon2idConfig kdfConfig;
   final int Function() _nowUtcSeconds;
+  final DatabaseFactoryPort _databaseFactory;
 
   /// Exports the encrypted database and optional DEK into a portable `.lernbackup` file.
   Future<File> exportBackup({
@@ -104,10 +110,18 @@ class BackupService {
 
     final Uint8List dbBytes = await dbFile.readAsBytes();
     final String? databaseKey = await keyringStore.read(KeyringKeys.databaseKey);
+    final bool hasDatabaseKey = databaseKey != null && databaseKey.isNotEmpty;
+    if (!hasDatabaseKey && !zones.requiresPassphraseUnlock) {
+      throw const BackupVerificationException(
+        'Database encryption key is missing from KeyringStore; export aborted.',
+      );
+    }
+    final bool isPassphraseUnlockBackup = !hasDatabaseKey;
     final List<int> innerPayload = utf8.encode(
       jsonEncode(<String, Object?>{
         'db_bytes_b64': base64Encode(dbBytes),
-        'database_key': databaseKey,
+        'database_key': hasDatabaseKey ? databaseKey : null,
+        'requires_passphrase_unlock': isPassphraseUnlockBackup,
       }),
     );
 
@@ -123,6 +137,7 @@ class BackupService {
       'kdf_iterations': kdfConfig.iterations,
       'kdf_parallelism': kdfConfig.parallelism,
       'cipher': 'aes-256-gcm',
+      'requires_passphrase_unlock': isPassphraseUnlockBackup,
       'salt_b64': base64Encode(salt),
       'nonce_b64': base64Encode(nonce),
     };
@@ -177,6 +192,7 @@ class BackupService {
     required AppZones zones,
     required KeyringStore keyringStore,
     AppDatabase? activeDatabase,
+    String? databasePassphrase,
   }) async {
     if (passphrase.isEmpty) {
       throw const BackupVerificationException(
@@ -216,6 +232,8 @@ class BackupService {
     final Object? iterations = manifest['kdf_iterations'];
     final Object? parallelism = manifest['kdf_parallelism'];
     final Object? cipherName = manifest['cipher'];
+    final Object? manifestRequiresPassphrase =
+        manifest['requires_passphrase_unlock'];
     final Object? saltB64 = manifest['salt_b64'];
     final Object? nonceB64 = manifest['nonce_b64'];
     final Object? macB64 = manifest['mac_b64'];
@@ -229,6 +247,7 @@ class BackupService {
         iterations is! int ||
         parallelism is! int ||
         cipherName != 'aes-256-gcm' ||
+        manifestRequiresPassphrase is! bool ||
         saltB64 is! String ||
         nonceB64 is! String ||
         macB64 is! String ||
@@ -294,6 +313,7 @@ class BackupService {
       'kdf_iterations': iterations,
       'kdf_parallelism': parallelism,
       'cipher': cipherName,
+      'requires_passphrase_unlock': manifestRequiresPassphrase,
       'salt_b64': saltB64,
       'nonce_b64': nonceB64,
     };
@@ -334,8 +354,17 @@ class BackupService {
       inner = parsed.cast<String, Object?>();
       final Object? dbB64 = inner['db_bytes_b64'];
       final Object? keyRaw = inner['database_key'];
-      if (dbB64 is! String || (keyRaw != null && keyRaw is! String)) {
+      final Object? innerRequiresPassphrase =
+          inner['requires_passphrase_unlock'];
+      if (dbB64 is! String ||
+          (keyRaw != null && keyRaw is! String) ||
+          innerRequiresPassphrase is! bool) {
         throw const FormatException('Inner payload fields have invalid types.');
+      }
+      if (innerRequiresPassphrase != manifestRequiresPassphrase) {
+        throw const BackupVerificationException(
+          'Backup payload unlock mode does not match manifest metadata.',
+        );
       }
       restoredDbBytes = base64Decode(dbB64);
       restoredKey = keyRaw as String?;
@@ -343,24 +372,151 @@ class BackupService {
       throw BackupVerificationException('Corrupted decrypted backup payload.', cause: e);
     }
 
-    if (activeDatabase != null && !activeDatabase.isClosed) {
-      activeDatabase.close();
+    if (!manifestRequiresPassphrase &&
+        (restoredKey == null || restoredKey.isEmpty)) {
+      throw const BackupVerificationException(
+        'Backup payload is missing the required database encryption key.',
+      );
+    }
+    if (manifestRequiresPassphrase &&
+        restoredKey != null &&
+        restoredKey.isNotEmpty) {
+      throw const BackupVerificationException(
+        'Passphrase-unlock backup must not embed a keyring database key.',
+      );
+    }
+
+    if (restoredDbBytes.isEmpty) {
+      throw const BackupVerificationException(
+        'Restored database payload is empty.',
+      );
+    }
+
+    final String? verificationKey;
+    final String? keyToStore;
+    if (!manifestRequiresPassphrase) {
+      verificationKey = restoredKey!;
+      keyToStore = restoredKey;
+    } else if (databasePassphrase != null && databasePassphrase.isNotEmpty) {
+      verificationKey = databasePassphrase;
+      keyToStore = zones.requiresPassphraseUnlock ? null : databasePassphrase;
+    } else if (zones.requiresPassphraseUnlock) {
+      if (_startsWithBytes(restoredDbBytes, _sqlitePlaintextHeader)) {
+        throw const BackupVerificationException(
+          'Passphrase-unlock backup must contain an encrypted SQLCipher database.',
+        );
+      }
+      verificationKey = null;
+      keyToStore = null;
+    } else {
+      throw const BackupVerificationException(
+        'Database passphrase is required to restore a passphrase-unlock backup.',
+      );
     }
 
     Directory(zones.zone3UserDataDir).createSync(recursive: true);
-    for (final String suffix in <String>['-wal', '-shm', '-journal']) {
-      final File sidecar = File('${zones.databasePath}$suffix');
-      if (sidecar.existsSync()) {
-        sidecar.deleteSync();
-      }
-    }
-
     final File tempDbFile = File('${zones.databasePath}.restore.tmp');
-    await tempDbFile.writeAsBytes(restoredDbBytes, flush: true);
-    await tempDbFile.rename(zones.databasePath);
+    try {
+      await tempDbFile.writeAsBytes(restoredDbBytes, flush: true);
 
-    if (restoredKey != null && restoredKey.isNotEmpty) {
-      await keyringStore.write(KeyringKeys.databaseKey, restoredKey);
+      if (verificationKey != null) {
+        AppDatabase? candidateDb;
+        try {
+          candidateDb = AppDatabase.open(
+            path: tempDbFile.path,
+            encryptionKey: verificationKey,
+            requireEncryption: true,
+            factory: _databaseFactory,
+          );
+          final ResultSet checkRows =
+              candidateDb.select('PRAGMA integrity_check;');
+          final String checkResult = checkRows.isEmpty
+              ? ''
+              : (checkRows.first.values.first?.toString().trim().toLowerCase() ??
+                  '');
+          if (checkRows.length != 1 || checkResult != 'ok') {
+            throw const BackupVerificationException(
+              'Restored database failed PRAGMA integrity_check.',
+            );
+          }
+        } on BackupVerificationException {
+          rethrow;
+        } catch (e) {
+          throw BackupVerificationException(
+            'Restored database failed verification.',
+            cause: e,
+          );
+        } finally {
+          candidateDb?.close();
+          _deleteSidecars(tempDbFile.path);
+        }
+      }
+
+      final String? previousKey = keyToStore != null
+          ? await keyringStore.read(KeyringKeys.databaseKey)
+          : null;
+
+      bool keyUpdated = false;
+      bool newDbMovedInPlace = false;
+      final List<({String original, String backup})> stagedRollbacks =
+          <({String original, String backup})>[];
+      try {
+        if (keyToStore != null) {
+          await keyringStore.write(KeyringKeys.databaseKey, keyToStore);
+          keyUpdated = true;
+        }
+
+        if (activeDatabase != null && !activeDatabase.isClosed) {
+          activeDatabase.close();
+        }
+
+        for (final String path in <String>[
+          zones.databasePath,
+          for (final String suffix in _sidecarSuffixes)
+            '${zones.databasePath}$suffix',
+        ]) {
+          final File existing = File(path);
+          if (existing.existsSync()) {
+            final String rollbackPath = '$path.rollback.tmp';
+            await existing.rename(rollbackPath);
+            stagedRollbacks.add((original: path, backup: rollbackPath));
+          }
+        }
+
+        await tempDbFile.rename(zones.databasePath);
+        newDbMovedInPlace = true;
+
+        for (final ({String original, String backup}) entry in stagedRollbacks) {
+          final File backupFile = File(entry.backup);
+          if (backupFile.existsSync()) {
+            backupFile.deleteSync();
+          }
+        }
+      } catch (_) {
+        if (newDbMovedInPlace) {
+          final File placed = File(zones.databasePath);
+          if (placed.existsSync()) {
+            placed.deleteSync();
+          }
+        }
+        for (final ({String original, String backup}) entry
+            in stagedRollbacks.reversed) {
+          final File backupFile = File(entry.backup);
+          if (backupFile.existsSync()) {
+            await backupFile.rename(entry.original);
+          }
+        }
+        if (keyUpdated) {
+          if (previousKey != null) {
+            await keyringStore.write(KeyringKeys.databaseKey, previousKey);
+          } else {
+            await keyringStore.delete(KeyringKeys.databaseKey);
+          }
+        }
+        rethrow;
+      }
+    } finally {
+      _deleteFileAndSidecars(tempDbFile.path);
     }
   }
 
@@ -473,6 +629,31 @@ class BackupService {
       diff |= a[i] ^ b[i];
     }
     return diff == 0;
+  }
+
+  static void _deleteSidecars(String basePath) {
+    for (final String suffix in _sidecarSuffixes) {
+      final File sidecar = File('$basePath$suffix');
+      if (sidecar.existsSync()) {
+        sidecar.deleteSync();
+      }
+    }
+  }
+
+  static void _deleteFileAndSidecars(String basePath) {
+    final File file = File(basePath);
+    if (file.existsSync()) {
+      file.deleteSync();
+    }
+    _deleteSidecars(basePath);
+  }
+
+  static bool _startsWithBytes(Uint8List haystack, List<int> prefix) {
+    if (haystack.length < prefix.length) return false;
+    for (int i = 0; i < prefix.length; i++) {
+      if (haystack[i] != prefix[i]) return false;
+    }
+    return true;
   }
 
   static int _defaultNowUtcSeconds() =>

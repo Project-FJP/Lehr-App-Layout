@@ -480,5 +480,420 @@ void main() {
         'deleteAll',
       ]);
     });
+
+    test('aborts export with BackupVerificationException when database key is missing unless requiresPassphraseUnlock is true', () async {
+      final Directory root = Directory.systemTemp.createTempSync('lernapp_hoch3_');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      final AppZones standardZones = createTempZones(root);
+      final AppZones portableZones = standardZones.copyWith(
+        isPortable: true,
+        requiresPassphraseUnlock: true,
+      );
+      final String dek = generateRandomHexKey();
+      final AppDatabase db = AppDatabase.open(
+        path: standardZones.databasePath,
+        encryptionKey: dek,
+        requireEncryption: true,
+        factory: const NativeSqlite3DatabaseFactory(),
+      );
+      seedDatabase(db);
+      db.close();
+
+      final BackupService backupService = BackupService(
+        kdfConfig: Argon2idConfig.fastForTests,
+      );
+
+      // 1. Standard zone with missing key in keyring must abort without creating file.
+      final InMemoryKeyringStore emptyKeyring = InMemoryKeyringStore();
+      final String missingKeyOut = p.join(root.path, 'missing_key.lernbackup');
+      await expectLater(
+        () => backupService.exportBackup(
+          zones: standardZones,
+          keyringStore: emptyKeyring,
+          passphrase: 'backup-passphrase-123',
+          outputPath: missingKeyOut,
+          createdAtUtc: baseUtc,
+        ),
+        throwsA(isA<BackupVerificationException>()),
+      );
+      expect(File(missingKeyOut).existsSync(), isFalse);
+
+      // 2. Standard zone with empty string key in keyring must also abort.
+      final InMemoryKeyringStore blankKeyring = InMemoryKeyringStore();
+      await blankKeyring.write(KeyringKeys.databaseKey, '');
+      final String blankKeyOut = p.join(root.path, 'blank_key.lernbackup');
+      await expectLater(
+        () => backupService.exportBackup(
+          zones: standardZones,
+          keyringStore: blankKeyring,
+          passphrase: 'backup-passphrase-123',
+          outputPath: blankKeyOut,
+          createdAtUtc: baseUtc,
+        ),
+        throwsA(isA<BackupVerificationException>()),
+      );
+      expect(File(blankKeyOut).existsSync(), isFalse);
+
+      // 3. Portable zone (requiresPassphraseUnlock == true) succeeds without keyring DEK
+      // and marks requires_passphrase_unlock = true in the manifest.
+      final String portableOut = p.join(root.path, 'portable.lernbackup');
+      final File portableFile = await backupService.exportBackup(
+        zones: portableZones,
+        keyringStore: emptyKeyring,
+        passphrase: 'backup-passphrase-123',
+        outputPath: portableOut,
+        createdAtUtc: baseUtc,
+      );
+      final Map<String, Object?> portableJson =
+          (jsonDecode(portableFile.readAsStringSync()) as Map<Object?, Object?>)
+              .cast<String, Object?>();
+      final Map<String, Object?> portableManifest =
+          (portableJson['manifest']! as Map<Object?, Object?>)
+              .cast<String, Object?>();
+      expect(portableManifest['requires_passphrase_unlock'], isTrue);
+
+      // Normal export with DEK in keyring marks requires_passphrase_unlock = false.
+      final InMemoryKeyringStore populatedKeyring = InMemoryKeyringStore();
+      await populatedKeyring.write(KeyringKeys.databaseKey, dek);
+      final String standardOut = p.join(root.path, 'standard.lernbackup');
+      final File standardFile = await backupService.exportBackup(
+        zones: standardZones,
+        keyringStore: populatedKeyring,
+        passphrase: 'backup-passphrase-123',
+        outputPath: standardOut,
+        createdAtUtc: baseUtc,
+      );
+      final Map<String, Object?> standardJson =
+          (jsonDecode(standardFile.readAsStringSync()) as Map<Object?, Object?>)
+              .cast<String, Object?>();
+      final Map<String, Object?> standardManifest =
+          (standardJson['manifest']! as Map<Object?, Object?>)
+              .cast<String, Object?>();
+      expect(standardManifest['requires_passphrase_unlock'], isFalse);
+    });
+
+    test('preserves existing database and keyring and removes temp files when restore fails on keyring write, corrupt DB, or swap error', () async {
+      final Directory root = Directory.systemTemp.createTempSync('lernapp_hoch2_');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      final AppZones zones = createTempZones(root);
+      final String oldDek = generateRandomHexKey();
+      final String newDek = generateRandomHexKey();
+      final String otherDek = generateRandomHexKey();
+      final String wrongBackupDek = generateRandomHexKey();
+
+      final BackupService backupService = BackupService(
+        kdfConfig: Argon2idConfig.fastForTests,
+      );
+
+      void insertMarkerChunk(AppDatabase db, String chunkId, String title) {
+        db.execute(
+          '''
+          INSERT INTO micro_chunks (
+            chunk_id, concept_id, module_id, title, explanation_md, context_md,
+            example_connections_json, sensory_cues_json, content_version, content_hash,
+            status, updated_at_utc
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+          ''',
+          <Object?>[
+            chunkId,
+            'con_1',
+            'mod_1',
+            title,
+            'Erklärung',
+            'Kontext',
+            '[]',
+            '[]',
+            '1.0.0',
+            'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+            'active',
+            baseUtc,
+          ],
+        );
+      }
+
+      void expectOldDbAndKeyIntact(String? actualKey) {
+        expect(actualKey, oldDek);
+        expect(File('${zones.databasePath}.restore.tmp').existsSync(), isFalse);
+        expect(File('${zones.databasePath}.rollback.tmp').existsSync(), isFalse);
+        final AppDatabase verifyDb = AppDatabase.open(
+          path: zones.databasePath,
+          encryptionKey: oldDek,
+          requireEncryption: true,
+          factory: const NativeSqlite3DatabaseFactory(),
+        );
+        try {
+          final rows = verifyDb.select(
+            'SELECT chunk_id FROM micro_chunks WHERE chunk_id = ?;',
+            <Object?>['chk_old'],
+          );
+          expect(rows.length, 1);
+        } finally {
+          verifyDb.close();
+        }
+      }
+
+      // Create the backup source for a valid new database ('chk_new', newDek).
+      final Directory srcNewDir = Directory(p.join(root.path, 'src_new'))
+        ..createSync(recursive: true);
+      final AppZones srcNewZones = createTempZones(srcNewDir);
+      final InMemoryKeyringStore srcNewKeyring = InMemoryKeyringStore();
+      await srcNewKeyring.write(KeyringKeys.databaseKey, newDek);
+      final AppDatabase newDb = AppDatabase.open(
+        path: srcNewZones.databasePath,
+        encryptionKey: newDek,
+        requireEncryption: true,
+        factory: const NativeSqlite3DatabaseFactory(),
+      );
+      seedDatabase(newDb);
+      insertMarkerChunk(newDb, 'chk_new', 'new chunk');
+      newDb.close();
+      final String validNewBackupPath = p.join(root.path, 'new.lernbackup');
+      await backupService.exportBackup(
+        zones: srcNewZones,
+        keyringStore: srcNewKeyring,
+        passphrase: 'backup-passphrase-123',
+        outputPath: validNewBackupPath,
+        createdAtUtc: baseUtc,
+      );
+
+      // Create a cryptographically valid .lernbackup whose embedded DB key does not match the DB file.
+      final Directory srcMismatchDir = Directory(p.join(root.path, 'src_mismatch'))
+        ..createSync(recursive: true);
+      final AppZones srcMismatchZones = createTempZones(srcMismatchDir);
+      final InMemoryKeyringStore srcMismatchKeyring = InMemoryKeyringStore();
+      await srcMismatchKeyring.write(KeyringKeys.databaseKey, wrongBackupDek);
+      final AppDatabase mismatchDb = AppDatabase.open(
+        path: srcMismatchZones.databasePath,
+        encryptionKey: otherDek,
+        requireEncryption: true,
+        factory: const NativeSqlite3DatabaseFactory(),
+      );
+      seedDatabase(mismatchDb);
+      mismatchDb.close();
+      final String badKeyBackupPath = p.join(root.path, 'bad_db_key.lernbackup');
+      await backupService.exportBackup(
+        zones: srcMismatchZones,
+        keyringStore: srcMismatchKeyring,
+        passphrase: 'backup-passphrase-123',
+        outputPath: badKeyBackupPath,
+        createdAtUtc: baseUtc,
+      );
+
+      // Seed existing database ('chk_old', oldDek).
+      final AppDatabase oldDb = AppDatabase.open(
+        path: zones.databasePath,
+        encryptionKey: oldDek,
+        requireEncryption: true,
+        factory: const NativeSqlite3DatabaseFactory(),
+      );
+      seedDatabase(oldDb);
+      insertMarkerChunk(oldDb, 'chk_old', 'old chunk');
+      oldDb.close();
+
+      // 1. Keyring write throws -> existing DB and keyring stay intact, no temp files remain.
+      final _HookedKeyringStore failingWriteKeyring = _HookedKeyringStore(
+        initialEntries: <String, String>{KeyringKeys.databaseKey: oldDek},
+        onWrite: (String key, String value) {
+          throw StateError('Simulated OS keyring write failure');
+        },
+      );
+      await expectLater(
+        () => backupService.restoreBackup(
+          backupPath: validNewBackupPath,
+          passphrase: 'backup-passphrase-123',
+          zones: zones,
+          keyringStore: failingWriteKeyring,
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expectOldDbAndKeyIntact(await failingWriteKeyring.read(KeyringKeys.databaseKey));
+
+      // 2. Corrupt/wrong-key DB inside valid .lernbackup -> rejected before touching old DB or keyring.
+      final InMemoryKeyringStore normalKeyring = InMemoryKeyringStore();
+      await normalKeyring.write(KeyringKeys.databaseKey, oldDek);
+      await expectLater(
+        () => backupService.restoreBackup(
+          backupPath: badKeyBackupPath,
+          passphrase: 'backup-passphrase-123',
+          zones: zones,
+          keyringStore: normalKeyring,
+        ),
+        throwsA(isA<BackupVerificationException>()),
+      );
+      expectOldDbAndKeyIntact(await normalKeyring.read(KeyringKeys.databaseKey));
+
+      // 3. Filesystem swap failure after keyring write succeeds -> both DB and keyring roll back.
+      bool triggeredSwapFailure = false;
+      final _HookedKeyringStore swapFailKeyring = _HookedKeyringStore(
+        initialEntries: <String, String>{KeyringKeys.databaseKey: oldDek},
+        onWrite: (String key, String value) {
+          if (!triggeredSwapFailure) {
+            triggeredSwapFailure = true;
+            final File restoreTmp = File('${zones.databasePath}.restore.tmp');
+            if (restoreTmp.existsSync()) {
+              restoreTmp.deleteSync();
+            }
+          }
+        },
+      );
+      await expectLater(
+        () => backupService.restoreBackup(
+          backupPath: validNewBackupPath,
+          passphrase: 'backup-passphrase-123',
+          zones: zones,
+          keyringStore: swapFailKeyring,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(triggeredSwapFailure, isTrue);
+      expectOldDbAndKeyIntact(await swapFailKeyring.read(KeyringKeys.databaseKey));
+    });
+
+    test('aborts wipe with WipeOverlapException before touching DB, files or keyring when Obsidian vault overlaps app directories', () async {
+      final Directory root = Directory.systemTemp.createTempSync('lernapp_mittel2_');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      final AppZones baseZones = createTempZones(root);
+      final List<({String label, String vaultPath})> cases =
+          <({String label, String vaultPath})>[
+        (label: 'vault wraps app directories', vaultPath: root.path),
+        (
+          label: 'vault inside zone3UserDataDir',
+          vaultPath: p.join(baseZones.zone3UserDataDir, 'vault'),
+        ),
+        (
+          label: 'vault inside backupsDir',
+          vaultPath: p.join(baseZones.backupsDir, 'vault'),
+        ),
+        (
+          label: 'vault inside zone2CacheDir',
+          vaultPath: p.join(baseZones.zone2CacheDir, 'vault'),
+        ),
+      ];
+
+      for (int i = 0; i < cases.length; i++) {
+        final ({String label, String vaultPath}) testCase = cases[i];
+        final Directory caseRoot =
+            Directory(p.join(root.path, 'case_$i'))..createSync(recursive: true);
+        final AppZones caseZones = createTempZones(caseRoot);
+        final String vaultPath = i == 0
+            ? caseRoot.path
+            : p.join(
+                i == 1
+                    ? caseZones.zone3UserDataDir
+                    : i == 2
+                        ? caseZones.backupsDir
+                        : caseZones.zone2CacheDir,
+                'vault',
+              );
+        Directory(vaultPath).createSync(recursive: true);
+        final AppZones overlappingZones =
+            caseZones.copyWith(obsidianVaultPath: vaultPath);
+
+        final InMemoryKeyringStore keyring = InMemoryKeyringStore();
+        final String dek = generateRandomHexKey();
+        await keyring.write(KeyringKeys.databaseKey, dek);
+        await keyring.write(KeyringKeys.geminiOAuthToken, 'oauth-keep-me-$i');
+
+        final AppDatabase db = AppDatabase.open(
+          path: overlappingZones.databasePath,
+          encryptionKey: dek,
+          requireEncryption: true,
+          factory: const NativeSqlite3DatabaseFactory(),
+        );
+        seedDatabase(db);
+        Directory(overlappingZones.backupsDir).createSync(recursive: true);
+        final File backupFile =
+            File(p.join(overlappingZones.backupsDir, 'snap.db.bak'))
+              ..writeAsBytesSync(<int>[1, 2, 3]);
+        final File cacheFile =
+            File(p.join(overlappingZones.zone2CacheDir, 'cache.bin'))
+              ..writeAsBytesSync(<int>[4, 5, 6]);
+        final File vaultNote = File(p.join(vaultPath, 'note.md'))
+          ..writeAsStringSync('# Keep this vault note intact');
+
+        try {
+          await expectLater(
+            () => const WipeService().wipeAllAppData(
+              zones: overlappingZones,
+              keyringStore: keyring,
+              activeDatabase: db,
+            ),
+            throwsA(
+              isA<WipeOverlapException>().having(
+                (WipeOverlapException e) => e.message.toLowerCase(),
+                'message explaining to unlink vault first',
+                allOf(
+                  contains('vault'),
+                  anyOf(contains('unlink'), contains('disconnect'), contains('lösen')),
+                ),
+              ),
+            ),
+            reason: testCase.label,
+          );
+
+          expect(db.isClosed, isFalse, reason: testCase.label);
+          expect(File(overlappingZones.databasePath).existsSync(), isTrue,
+              reason: testCase.label);
+          expect(backupFile.existsSync(), isTrue, reason: testCase.label);
+          expect(cacheFile.existsSync(), isTrue, reason: testCase.label);
+          expect(vaultNote.existsSync(), isTrue, reason: testCase.label);
+          expect(
+            vaultNote.readAsStringSync(),
+            '# Keep this vault note intact',
+            reason: testCase.label,
+          );
+          expect(
+            await keyring.read(KeyringKeys.databaseKey),
+            dek,
+            reason: testCase.label,
+          );
+          expect(
+            await keyring.read(KeyringKeys.geminiOAuthToken),
+            'oauth-keep-me-$i',
+            reason: testCase.label,
+          );
+        } finally {
+          db.close();
+        }
+      }
+    });
   });
+}
+
+class _HookedKeyringStore implements KeyringStore {
+  _HookedKeyringStore({
+    Map<String, String> initialEntries = const <String, String>{},
+    this.onWrite,
+  }) : _entries = Map<String, String>.from(initialEntries);
+
+  final Map<String, String> _entries;
+  final void Function(String key, String value)? onWrite;
+
+  @override
+  Future<String?> read(String key) async => _entries[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    onWrite?.call(key, value);
+    _entries[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _entries.remove(key);
+  }
+
+  @override
+  Future<void> deleteAll() async {
+    _entries.clear();
+  }
 }

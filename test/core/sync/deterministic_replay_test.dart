@@ -43,7 +43,7 @@ void main() {
     );
   }
 
-  group('UT-05b Deterministic Event Replay & Clock-Drift Clamping', () {
+  group('UT-05b Deterministic Event Replay & Device-Side Timestamps', () {
     test('replays historical 20-day chain independently of wall clock and deduplicates UUIDv7 IDs', () {
       final String e1 = uuid.v7();
       final String e2 = uuid.v7();
@@ -188,62 +188,336 @@ void main() {
       expect(stateAB.lastEventId, eSameId2.eventId);
     });
 
-    test('clamps future clock drift (> +300s) and non-monotonic timestamps while preserving rawTimestampUtc', () {
-      const int anchor = t0 + 1000;
-      final List<ReviewEvent> rawSegment = <ReviewEvent>[
-        // First event exceeds anchor + 300 -> clamped to anchor
+    test('treats out-of-order offline transitions to LEECH_PAUSED or pre-comprehension srs_recall as deterministic no-ops in replay', () {
+      // Case 1: Device A pauses card as LEECH_PAUSED; Device B evaluated Good offline later.
+      final List<ReviewEvent> deviceAEvents = <ReviewEvent>[
         makeEvent(
-          eventId: 'e1',
-          deviceId: 'dev_future',
+          eventId: '018f0000-0000-7000-8000-000000000101',
+          deviceId: 'dev_a',
           phase: ReviewPhase.comprehension,
           outcome: ReviewOutcome.passed,
-          rawTs: anchor + 9999,
+          rawTs: t0,
         ),
-        // Subsequent event goes backward (<= prev) -> max(prev + 1, min(raw, anchor))
         makeEvent(
-          eventId: 'e2',
-          deviceId: 'dev_future',
+          eventId: '018f0000-0000-7000-8000-000000000102',
+          deviceId: 'dev_a',
           phase: ReviewPhase.srsRecall,
           outcome: ReviewOutcome.passed,
           fsrsRating: FsrsRating.good,
-          rawTs: anchor - 500,
+          rawTs: t0 + 600,
         ),
-        // Separate device within tolerance (== anchor + 300) -> untouched
-        makeEvent(
-          eventId: 'e3',
-          deviceId: 'dev_ok',
-          phase: ReviewPhase.comprehension,
-          outcome: ReviewOutcome.passed,
-          rawTs: anchor + 300,
-        ),
-        // Subsequent event on dev_ok jumps > anchor + 300 -> clamped to max(prev + 1, anchor)
-        makeEvent(
-          eventId: 'e4',
-          deviceId: 'dev_ok',
-          phase: ReviewPhase.srsRecall,
-          outcome: ReviewOutcome.passed,
-          fsrsRating: FsrsRating.good,
-          rawTs: anchor + 5000,
-        ),
+        for (int i = 1; i <= 4; i++)
+          makeEvent(
+            eventId: '018f0000-0000-7000-8000-00000000010${2 + i}',
+            deviceId: 'dev_a',
+            phase: ReviewPhase.srsRecall,
+            outcome: ReviewOutcome.failed,
+            fsrsRating: FsrsRating.again,
+            rawTs: t0 + 86400 * i,
+          ),
       ];
-
-      final List<ReviewEvent> clamped =
-          EventReplayEngine.clampSegmentClockDrift(
-        segmentEvents: rawSegment,
-        syncAnchorUtc: anchor,
+      final ReviewEvent devBLateGood = makeEvent(
+        eventId: '018f0000-0000-7000-8000-000000000201',
+        deviceId: 'dev_b',
+        phase: ReviewPhase.srsRecall,
+        outcome: ReviewOutcome.passed,
+        fsrsRating: FsrsRating.good,
+        rawTs: t0 + 86400 * 5,
       );
 
-      expect(clamped[0].rawTimestampUtc, anchor + 9999);
-      expect(clamped[0].timestampUtc, anchor);
+      final UserProgressState baselineLeech =
+          replayEngine.replayChunk(deviceAEvents, paramSets, 0.90);
+      expect(baselineLeech.lifecycleState, LifecycleState.leechPaused);
 
-      expect(clamped[1].rawTimestampUtc, anchor - 500);
-      expect(clamped[1].timestampUtc, anchor + 1);
+      final List<ReviewEvent> leechOrderAB = <ReviewEvent>[
+        ...deviceAEvents,
+        devBLateGood,
+      ];
+      final List<ReviewEvent> leechOrderBA = <ReviewEvent>[
+        devBLateGood,
+        ...deviceAEvents,
+      ];
+      final List<ReviewEvent> leechShuffled = <ReviewEvent>[
+        deviceAEvents[3],
+        devBLateGood,
+        deviceAEvents[0],
+        deviceAEvents[5],
+        deviceAEvents[2],
+        deviceAEvents[1],
+        deviceAEvents[4],
+      ];
 
-      expect(clamped[2].rawTimestampUtc, anchor + 300);
-      expect(clamped[2].timestampUtc, anchor + 300);
+      final UserProgressState expectedLeech = baselineLeech.copyWith(
+        lastEventId: devBLateGood.eventId,
+        updatedAtUtc: devBLateGood.timestampUtc,
+      );
+      expect(replayEngine.replayChunk(leechOrderAB, paramSets, 0.90), expectedLeech);
+      expect(replayEngine.replayChunk(leechOrderBA, paramSets, 0.90), expectedLeech);
+      expect(replayEngine.replayChunk(leechShuffled, paramSets, 0.90), expectedLeech);
+      expect(expectedLeech.lifecycleState, LifecycleState.leechPaused);
+      expect(expectedLeech.lapsesTotal, 4);
+      expect(expectedLeech.lapsesSinceLeech, 4);
+      expect(expectedLeech.nextReviewUtc, isNull);
 
-      expect(clamped[3].rawTimestampUtc, anchor + 5000);
-      expect(clamped[3].timestampUtc, anchor + 301);
+      // Case 2: Backward clock places srs_recall before comprehension.
+      final ReviewEvent earlySrs = makeEvent(
+        eventId: '018f0000-0000-7000-8000-000000000301',
+        deviceId: 'dev_b',
+        phase: ReviewPhase.srsRecall,
+        outcome: ReviewOutcome.passed,
+        fsrsRating: FsrsRating.good,
+        rawTs: t0 - 100,
+      );
+      final ReviewEvent comp = makeEvent(
+        eventId: '018f0000-0000-7000-8000-000000000302',
+        deviceId: 'dev_a',
+        phase: ReviewPhase.comprehension,
+        outcome: ReviewOutcome.passed,
+        rawTs: t0,
+      );
+      final UserProgressState expectedAfterComp = UserProgressState(
+        chunkId: 'chk_sync',
+        paramSetId: FsrsParameterSet.defaultV1.paramSetId,
+        lifecycleState: LifecycleState.inSrs,
+        learningStepIndex: 0,
+        fsrsStability: 0.0,
+        fsrsDifficulty: 5.0,
+        reps: 0,
+        lapsesTotal: 0,
+        lapsesSinceLeech: 0,
+        lastReviewUtc: t0,
+        nextReviewUtc: t0 + 600,
+        needsRecheck: false,
+        lastEventId: comp.eventId,
+        updatedAtUtc: t0,
+      );
+      expect(
+        replayEngine.replayChunk(<ReviewEvent>[earlySrs, comp], paramSets, 0.90),
+        expectedAfterComp,
+      );
+      expect(
+        replayEngine.replayChunk(<ReviewEvent>[comp, earlySrs], paramSets, 0.90),
+        expectedAfterComp,
+      );
+
+      // Case 3: Replay onto ARCHIVED initialState and comprehension on LEECH_PAUSED are no-ops.
+      final UserProgressState archivedInitial = UserProgressState.initial(
+        chunkId: 'chk_sync',
+        paramSetId: FsrsParameterSet.defaultV1.paramSetId,
+        lifecycleState: LifecycleState.archived,
+        updatedAtUtc: t0,
+      );
+      final ReviewEvent archivedRecall = makeEvent(
+        eventId: '018f0000-0000-7000-8000-000000000401',
+        deviceId: 'dev_a',
+        phase: ReviewPhase.srsRecall,
+        outcome: ReviewOutcome.passed,
+        fsrsRating: FsrsRating.good,
+        rawTs: t0 + 50,
+      );
+      expect(
+        replayEngine.replayChunk(
+          <ReviewEvent>[archivedRecall],
+          paramSets,
+          0.90,
+          initialState: archivedInitial,
+        ),
+        archivedInitial.copyWith(
+          lastEventId: archivedRecall.eventId,
+          updatedAtUtc: archivedRecall.timestampUtc,
+        ),
+      );
+
+      final ReviewEvent compOnLeech = makeEvent(
+        eventId: '018f0000-0000-7000-8000-000000000402',
+        deviceId: 'dev_b',
+        phase: ReviewPhase.comprehension,
+        outcome: ReviewOutcome.passed,
+        rawTs: t0 + 86400 * 6,
+      );
+      expect(
+        replayEngine.replayChunk(
+          <ReviewEvent>[...deviceAEvents, compOnLeech],
+          paramSets,
+          0.90,
+        ),
+        baselineLeech.copyWith(
+          lastEventId: compOnLeech.eventId,
+          updatedAtUtc: compOnLeech.timestampUtc,
+        ),
+      );
+    });
+
+    test('fixes event timestampUtc once on writing device and preserves timestamps identically across import orders and duplicates', () {
+      // 1. First event of a device keeps rawTimestampUtc verbatim (no anchor clamping).
+      expect(
+        EventReplayEngine.resolveDeviceEventTimestamp(
+          rawTimestampUtc: t0 + 99999,
+          prevDeviceTimestampUtc: null,
+        ),
+        t0 + 99999,
+      );
+
+      // 2. Ahead clock (10 days in the future) is kept verbatim at creation.
+      const int devBFutureRaw1 = t0 + 86400 * 10;
+      final int devBTs1 = EventReplayEngine.resolveDeviceEventTimestamp(
+        rawTimestampUtc: devBFutureRaw1,
+        prevDeviceTimestampUtc: null,
+      );
+      expect(devBTs1, devBFutureRaw1);
+
+      const int devBFutureRaw2 = t0 + 86400 * 10 + 600;
+      final int devBTs2 = EventReplayEngine.resolveDeviceEventTimestamp(
+        rawTimestampUtc: devBFutureRaw2,
+        prevDeviceTimestampUtc: devBTs1,
+      );
+      expect(devBTs2, devBFutureRaw2);
+
+      // 3. Backward clock jump increments in 1-second steps until raw clock catches up.
+      const int prevA = t0 + 5000;
+      final int aTs1 = EventReplayEngine.resolveDeviceEventTimestamp(
+        rawTimestampUtc: t0 + 1000,
+        prevDeviceTimestampUtc: prevA,
+      );
+      expect(aTs1, t0 + 5001);
+
+      final int aTs2 = EventReplayEngine.resolveDeviceEventTimestamp(
+        rawTimestampUtc: t0 + 1000,
+        prevDeviceTimestampUtc: aTs1,
+      );
+      expect(aTs2, t0 + 5002);
+
+      final int aTs3 = EventReplayEngine.resolveDeviceEventTimestamp(
+        rawTimestampUtc: t0 + 5001,
+        prevDeviceTimestampUtc: aTs2,
+      );
+      expect(aTs3, t0 + 5003);
+
+      final int aTsCatchUp = EventReplayEngine.resolveDeviceEventTimestamp(
+        rawTimestampUtc: t0 + 6000,
+        prevDeviceTimestampUtc: aTs3,
+      );
+      expect(aTsCatchUp, t0 + 6000);
+
+      // 4. Segment import preserves timestampUtc and rawTimestampUtc verbatim,
+      // ignores existing eventIds, and deduplicates duplicates within a segment.
+      final ReviewEvent devAComp = makeEvent(
+        eventId: '018f0000-0000-7000-8000-000000001001',
+        deviceId: 'dev_a',
+        phase: ReviewPhase.comprehension,
+        outcome: ReviewOutcome.passed,
+        rawTs: t0 + 1000,
+        ts: aTs1,
+      );
+      final ReviewEvent devAStep = makeEvent(
+        eventId: '018f0000-0000-7000-8000-000000001002',
+        deviceId: 'dev_a',
+        phase: ReviewPhase.srsRecall,
+        outcome: ReviewOutcome.passed,
+        fsrsRating: FsrsRating.good,
+        rawTs: t0 + 1000,
+        ts: aTs2,
+      );
+      final ReviewEvent devACompTamperedDup = makeEvent(
+        eventId: devAComp.eventId,
+        deviceId: 'dev_a',
+        phase: ReviewPhase.comprehension,
+        outcome: ReviewOutcome.failed,
+        rawTs: t0 + 999999,
+        ts: t0 + 999999,
+      );
+      final ReviewEvent devBRecall1 = makeEvent(
+        eventId: '018f0000-0000-7000-8000-000000002001',
+        deviceId: 'dev_b',
+        phase: ReviewPhase.srsRecall,
+        outcome: ReviewOutcome.passed,
+        fsrsRating: FsrsRating.good,
+        rawTs: devBFutureRaw1,
+        ts: devBTs1,
+      );
+      final ReviewEvent devBRecall2 = makeEvent(
+        eventId: '018f0000-0000-7000-8000-000000002002',
+        deviceId: 'dev_b',
+        phase: ReviewPhase.srsRecall,
+        outcome: ReviewOutcome.passed,
+        fsrsRating: FsrsRating.easy,
+        rawTs: devBFutureRaw2,
+        ts: devBTs2,
+      );
+
+      final List<ReviewEvent> importedWithExisting =
+          EventReplayEngine.importSegmentEvents(
+        incomingEvents: <ReviewEvent>[
+          devACompTamperedDup,
+          devBRecall1,
+          devBRecall1.copyWith(rawTimestampUtc: 1, timestampUtc: 1),
+          devBRecall2,
+        ],
+        existingEventIds: <String>{devAComp.eventId},
+      );
+      expect(importedWithExisting, <ReviewEvent>[devBRecall1, devBRecall2]);
+      expect(importedWithExisting[0].rawTimestampUtc, devBFutureRaw1);
+      expect(importedWithExisting[0].timestampUtc, devBTs1);
+      expect(importedWithExisting[1].rawTimestampUtc, devBFutureRaw2);
+      expect(importedWithExisting[1].timestampUtc, devBTs2);
+
+      // 5. Identical FSRS state across A->B, B->A, and duplicated imports.
+      final List<ReviewEvent> storeAB = <ReviewEvent>[];
+      final Set<String> seenAB = <String>{};
+      for (final ReviewEvent e in EventReplayEngine.importSegmentEvents(
+        incomingEvents: <ReviewEvent>[devAComp, devAStep],
+        existingEventIds: seenAB,
+      )) {
+        seenAB.add(e.eventId);
+        storeAB.add(e);
+      }
+      for (final ReviewEvent e in EventReplayEngine.importSegmentEvents(
+        incomingEvents: <ReviewEvent>[devBRecall1, devBRecall2],
+        existingEventIds: seenAB,
+      )) {
+        seenAB.add(e.eventId);
+        storeAB.add(e);
+      }
+
+      final List<ReviewEvent> storeBA = <ReviewEvent>[];
+      final Set<String> seenBA = <String>{};
+      for (final ReviewEvent e in EventReplayEngine.importSegmentEvents(
+        incomingEvents: <ReviewEvent>[devBRecall1, devBRecall2],
+        existingEventIds: seenBA,
+      )) {
+        seenBA.add(e.eventId);
+        storeBA.add(e);
+      }
+      for (final ReviewEvent e in EventReplayEngine.importSegmentEvents(
+        incomingEvents: <ReviewEvent>[devAComp, devAStep],
+        existingEventIds: seenBA,
+      )) {
+        seenBA.add(e.eventId);
+        storeBA.add(e);
+      }
+      // Double import must not append or alter existing entries.
+      final List<ReviewEvent> duplicateImport =
+          EventReplayEngine.importSegmentEvents(
+        incomingEvents: <ReviewEvent>[devACompTamperedDup, devAStep, devBRecall1, devBRecall2],
+        existingEventIds: seenBA,
+      );
+      expect(duplicateImport, isEmpty);
+
+      final UserProgressState stateAB =
+          replayEngine.replayChunk(storeAB, paramSets, 0.90);
+      final UserProgressState stateBA =
+          replayEngine.replayChunk(storeBA, paramSets, 0.90);
+      final UserProgressState stateDouble = replayEngine.replayChunk(
+        <ReviewEvent>[...storeBA, ...storeAB, devACompTamperedDup],
+        paramSets,
+        0.90,
+      );
+
+      expect(stateBA, stateAB);
+      expect(stateDouble, stateAB);
+      expect(stateAB.fsrsStability, greaterThan(0.0));
+      expect(stateAB.nextReviewUtc, greaterThan(devBTs2));
+      expect(stateAB.lastReviewUtc, devBTs2);
     });
   });
 

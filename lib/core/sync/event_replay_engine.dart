@@ -3,54 +3,52 @@ import 'dart:math' as math;
 import 'package:lernapp/core/fsrs/fsrs_models.dart';
 import 'package:lernapp/core/fsrs/review_event_applier.dart';
 
-/// Deterministic, clock-free event-sourcing replay engine and clock-drift clamper.
+/// Deterministic, clock-free event-sourcing replay engine.
 ///
 /// Strictly forbids reading the wall clock; every calculation uses integer
-/// Unix-Epoch seconds (UTC) embedded inside [ReviewEvent]s and explicit anchors.
+/// Unix-Epoch seconds (UTC) embedded inside [ReviewEvent]s. The writing device
+/// fixes `timestampUtc` once at event creation via [resolveDeviceEventTimestamp];
+/// importers preserve both `timestampUtc` and `rawTimestampUtc` unchanged via
+/// [importSegmentEvents].
 class EventReplayEngine {
   const EventReplayEngine({
     ReviewEventApplier applier = const ReviewEventApplier(),
   }) : _applier = applier;
 
-  /// Maximum tolerated clock skew into the future (5 minutes = 300 seconds).
-  static const int maxClockDriftAheadSeconds = 300;
-
   final ReviewEventApplier _applier;
 
-  /// Applies deterministic client-side clock-drift clamping during segment import.
+  /// Fixes `timestampUtc` exactly once on the writing device before storage or sync.
   ///
-  /// Preserves [ReviewEvent.rawTimestampUtc] untouched and clamps only
-  /// [ReviewEvent.timestampUtc] (both integer Unix-Epoch seconds UTC).
-  static List<ReviewEvent> clampSegmentClockDrift({
-    required List<ReviewEvent> segmentEvents,
-    required int syncAnchorUtc,
-    Map<String, int>? initialPrevDeviceTimestamps,
+  /// Returns `rawTimestampUtc` for the device's first event
+  /// ([prevDeviceTimestampUtc] is `null`), otherwise
+  /// `max(rawTimestampUtc, prevDeviceTimestampUtc + 1)`.
+  static int resolveDeviceEventTimestamp({
+    required int rawTimestampUtc,
+    int? prevDeviceTimestampUtc,
   }) {
-    final Map<String, int> prevByDevice = initialPrevDeviceTimestamps == null
-        ? <String, int>{}
-        : Map<String, int>.from(initialPrevDeviceTimestamps);
-    final List<ReviewEvent> result = <ReviewEvent>[];
-
-    for (final ReviewEvent event in segmentEvents) {
-      final int rawTs = event.rawTimestampUtc;
-      final int? prevTs = prevByDevice[event.deviceId];
-      final int clampedTs;
-
-      if (prevTs == null) {
-        clampedTs =
-            rawTs > syncAnchorUtc + maxClockDriftAheadSeconds ? syncAnchorUtc : rawTs;
-      } else if (rawTs > syncAnchorUtc + maxClockDriftAheadSeconds ||
-          rawTs <= prevTs) {
-        clampedTs = math.max(prevTs + 1, math.min(rawTs, syncAnchorUtc));
-      } else {
-        clampedTs = rawTs;
-      }
-
-      prevByDevice[event.deviceId] = clampedTs;
-      result.add(event.copyWith(timestampUtc: clampedTs));
+    if (prevDeviceTimestampUtc == null) {
+      return rawTimestampUtc;
     }
+    return math.max(rawTimestampUtc, prevDeviceTimestampUtc + 1);
+  }
 
-    return result;
+  /// Accepts incoming segment events verbatim without mutating timestamps.
+  ///
+  /// Events whose `eventId` is already present in [existingEventIds] or
+  /// appeared earlier in [incomingEvents] are ignored so existing entries are
+  /// never overwritten.
+  static List<ReviewEvent> importSegmentEvents({
+    required List<ReviewEvent> incomingEvents,
+    Set<String> existingEventIds = const <String>{},
+  }) {
+    final Set<String> seen = Set<String>.from(existingEventIds);
+    final List<ReviewEvent> accepted = <ReviewEvent>[];
+    for (final ReviewEvent event in incomingEvents) {
+      if (seen.add(event.eventId)) {
+        accepted.add(event);
+      }
+    }
+    return accepted;
   }
 
   /// Deduplicates [events] by `eventId`, sorts canonically by
@@ -114,6 +112,7 @@ class EventReplayEngine {
         event: event,
         paramSet: paramSet,
         targetRetention: targetRetention,
+        strictLifecycleGuards: false,
       );
     }
 

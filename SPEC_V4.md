@@ -324,6 +324,7 @@ CREATE INDEX IF NOT EXISTS idx_study_news_category_evidence
   - **`PATCH` / `MINOR`:** `micro_chunks` wird aktualisiert; `user_progress_state` (inkl. `fsrs_stability`, `fsrs_difficulty`, `reps`, `next_review_utc`, `needs_recheck`) bleibt vollständig unverändert.
   - **`MAJOR`:** `micro_chunks` wird aktualisiert; in `user_progress_state` wird `needs_recheck = 1` gesetzt, **ohne** `fsrs_stability`, `fsrs_difficulty`, `reps` oder `lapses_total` zurückzusetzen.
   - **Entfallene Chunks** (in neuem Paket-Snapshot nicht mehr enthalten): Kein `DELETE`! Stattdessen `micro_chunks.status = 'archived'` und in `user_progress_state` `lifecycle_state = 'ARCHIVED'`.
+  - **Wiederkehrende Chunks** (zuvor `micro_chunks.status = 'archived'`, erneut als `status = 'active'` ausgeliefert): Ein Lernstand in `user_progress_state` mit `lifecycle_state = 'ARCHIVED'` wird reaktiviert (`lapses_since_leech >= 4` → `'LEECH_PAUSED'`; sonst `last_review_utc IS NULL` → `'LOCKED'`; sonst `'IN_SRS'`). Sämtliche FSRS-Werte und Zähler bleiben unverändert; ein `MAJOR`-Update setzt weiterhin `needs_recheck = 1`.
 
 #### Serverless Event-Sourcing Sync (`lib/core/sync/`)
 - **Append-Only-Segmente:** Jedes Gerät schreibt ausschließlich eigene verschlüsselte Segmentdateien nach `_lernapp_sync/<device_id>_<seq>.enc` (Single-Writer pro Gerät, kein Backend-Server erforderlich).

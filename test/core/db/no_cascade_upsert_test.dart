@@ -421,6 +421,188 @@ void main() {
       );
     });
 
+    test('reactivates ARCHIVED progress when an archived chunk returns as active while preserving FSRS values and MAJOR recheck', () {
+      final db = AppDatabase.open(
+        inMemory: true,
+        requireEncryption: false,
+        factory: const InMemoryDatabaseFactory(),
+      );
+      addTearDown(db.close);
+      seedBaseGraph(db);
+
+      void insertProgress({
+        required String chunkId,
+        required double stability,
+        required double difficulty,
+        required int reps,
+        required int lapsesTotal,
+        required int lapsesSinceLeech,
+        required int? lastReviewUtc,
+      }) {
+        db.execute(
+          '''
+          INSERT INTO user_progress_state (
+            chunk_id, param_set_id, lifecycle_state, learning_step_index,
+            fsrs_stability, fsrs_difficulty, reps, lapses_total, lapses_since_leech,
+            last_review_utc, next_review_utc, needs_recheck, last_event_id, updated_at_utc
+          ) VALUES (?, ?, 'IN_SRS', 1, ?, ?, ?, ?, ?, ?, ?, 0, 'evt_x', ?);
+          ''',
+          <Object?>[
+            chunkId,
+            'fsrs6_default_v1',
+            stability,
+            difficulty,
+            reps,
+            lapsesTotal,
+            lapsesSinceLeech,
+            lastReviewUtc,
+            lastReviewUtc == null ? null : lastReviewUtc + 86400 * 5,
+            baseUtc,
+          ],
+        );
+      }
+
+      final upserter = ContentUpserter(db);
+      for (final String id in <String>[
+        'c_leech',
+        'c_locked',
+        'c_srs',
+        'c_major',
+        'c_draft',
+      ]) {
+        upserter.upsertChunk(makeChunk(chunkId: id, version: '1.0.0'));
+      }
+      insertProgress(
+        chunkId: 'c_leech',
+        stability: 3.2,
+        difficulty: 6.1,
+        reps: 4,
+        lapsesTotal: 5,
+        lapsesSinceLeech: 4,
+        lastReviewUtc: baseUtc,
+      );
+      insertProgress(
+        chunkId: 'c_locked',
+        stability: 0.0,
+        difficulty: 5.0,
+        reps: 0,
+        lapsesTotal: 0,
+        lapsesSinceLeech: 0,
+        lastReviewUtc: null,
+      );
+      insertProgress(
+        chunkId: 'c_srs',
+        stability: 12.5,
+        difficulty: 4.2,
+        reps: 5,
+        lapsesTotal: 2,
+        lapsesSinceLeech: 2,
+        lastReviewUtc: baseUtc,
+      );
+      insertProgress(
+        chunkId: 'c_major',
+        stability: 9.0,
+        difficulty: 4.8,
+        reps: 3,
+        lapsesTotal: 1,
+        lapsesSinceLeech: 1,
+        lastReviewUtc: baseUtc,
+      );
+      insertProgress(
+        chunkId: 'c_draft',
+        stability: 7.0,
+        difficulty: 5.0,
+        reps: 2,
+        lapsesTotal: 0,
+        lapsesSinceLeech: 0,
+        lastReviewUtc: baseUtc,
+      );
+
+      // Archive all 5 chunks via empty module snapshot.
+      upserter.syncModuleSnapshot(
+        moduleId: 'mod_a1',
+        incomingChunks: const <MicroChunkRecord>[],
+        updatedAtUtc: baseUtc + 100,
+      );
+      for (final String id in <String>[
+        'c_leech',
+        'c_locked',
+        'c_srs',
+        'c_major',
+        'c_draft',
+      ]) {
+        expect(
+          db.select(
+            'SELECT lifecycle_state FROM user_progress_state WHERE chunk_id = ?;',
+            <Object?>[id],
+          ).single['lifecycle_state'],
+          'ARCHIVED',
+        );
+      }
+
+      // Return c_leech, c_locked, c_srs, c_major as active, and c_draft as draft.
+      upserter.syncModuleSnapshot(
+        moduleId: 'mod_a1',
+        incomingChunks: <MicroChunkRecord>[
+          makeChunk(chunkId: 'c_leech', version: '1.0.1', status: 'active', updatedAtUtc: baseUtc + 200),
+          makeChunk(chunkId: 'c_locked', version: '1.1.0', status: 'active', updatedAtUtc: baseUtc + 200),
+          makeChunk(chunkId: 'c_srs', version: '1.1.0', status: 'active', updatedAtUtc: baseUtc + 200),
+          makeChunk(chunkId: 'c_major', version: '2.0.0', status: 'active', updatedAtUtc: baseUtc + 200),
+          makeChunk(chunkId: 'c_draft', version: '1.0.1', status: 'draft', updatedAtUtc: baseUtc + 200),
+        ],
+        updatedAtUtc: baseUtc + 200,
+      );
+
+      final leechRow = db.select(
+        'SELECT * FROM user_progress_state WHERE chunk_id = ?;',
+        <Object?>['c_leech'],
+      ).single;
+      expect(leechRow['lifecycle_state'], 'LEECH_PAUSED');
+      expect(leechRow['fsrs_stability'], 3.2);
+      expect(leechRow['reps'], 4);
+      expect(leechRow['lapses_total'], 5);
+      expect(leechRow['lapses_since_leech'], 4);
+      expect(leechRow['needs_recheck'], 0);
+
+      final lockedRow = db.select(
+        'SELECT * FROM user_progress_state WHERE chunk_id = ?;',
+        <Object?>['c_locked'],
+      ).single;
+      expect(lockedRow['lifecycle_state'], 'LOCKED');
+      expect(lockedRow['fsrs_stability'], 0.0);
+      expect(lockedRow['reps'], 0);
+      expect(lockedRow['needs_recheck'], 0);
+
+      final srsRow = db.select(
+        'SELECT * FROM user_progress_state WHERE chunk_id = ?;',
+        <Object?>['c_srs'],
+      ).single;
+      expect(srsRow['lifecycle_state'], 'IN_SRS');
+      expect(srsRow['fsrs_stability'], 12.5);
+      expect(srsRow['fsrs_difficulty'], 4.2);
+      expect(srsRow['reps'], 5);
+      expect(srsRow['lapses_total'], 2);
+      expect(srsRow['lapses_since_leech'], 2);
+      expect(srsRow['needs_recheck'], 0);
+
+      final majorRow = db.select(
+        'SELECT * FROM user_progress_state WHERE chunk_id = ?;',
+        <Object?>['c_major'],
+      ).single;
+      expect(majorRow['lifecycle_state'], 'IN_SRS');
+      expect(majorRow['needs_recheck'], 1);
+      expect(majorRow['fsrs_stability'], 9.0);
+      expect(majorRow['reps'], 3);
+      expect(majorRow['lapses_total'], 1);
+      expect(majorRow['lapses_since_leech'], 1);
+
+      final draftRow = db.select(
+        'SELECT * FROM user_progress_state WHERE chunk_id = ?;',
+        <Object?>['c_draft'],
+      ).single;
+      expect(draftRow['lifecycle_state'], 'ARCHIVED');
+    });
+
     test('throws DatabaseSecurityException when encryption key is missing or SQLCipher is absent', () {
       expect(
         () => AppDatabase.open(
