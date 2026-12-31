@@ -44,6 +44,9 @@ class WipeService {
 
   /// Closes the database, removes all app-owned DB/backup/cache files and clears keyring entries.
   ///
+  /// In portable mode (`zones.isPortable || zones.requiresPassphraseUnlock`),
+  /// the host OS keyring is never touched and [WipeReport.keyringCleared] is `false`.
+  ///
   /// Throws [WipeOverlapException] before closing the database, deleting any
   /// files, or clearing the keyring if the linked Obsidian vault overlaps any
   /// app-owned directory or database file.
@@ -113,12 +116,20 @@ class WipeService {
       }
     }
 
-    await keyringStore.deleteAll();
+    final bool isPortableMode =
+        zones.isPortable || zones.requiresPassphraseUnlock;
+    final bool keyringCleared;
+    if (isPortableMode) {
+      keyringCleared = false;
+    } else {
+      await keyringStore.deleteAll();
+      keyringCleared = true;
+    }
 
     return WipeReport(
       databaseClosed: databaseClosed || activeDatabase == null,
       deletedPaths: deletedPaths,
-      keyringCleared: true,
+      keyringCleared: keyringCleared,
       externalObsidianVaultUntouched: true,
     );
   }

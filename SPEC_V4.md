@@ -52,7 +52,7 @@ Verbindliche technische Verträge (gelten für alle 71 Zieldateien der Schritte 
 ### Teil 0.2 — Datenschutz, DSGVO & Anti-Neuromythen-Verpflichtung
 
 1. **Zero-Account & Local-First:** Die App startet ohne Cloud-Konto, ohne Telemetrie und ohne Tracking. Alle personenbezogenen Lern- und Erinnerungsdaten verbleiben in einer SQLCipher-verschlüsselten lokalen Datenbank in Zone 3.
-2. **Schlüssel-Isolation:** Datenbankschlüssel (DEK) und optionale OAuth-2.0-Tokens liegen ausschließlich im OS-Keyring (`KeyringStore`). Klartext-Schlüsseldateien, Token-Logging oder unverschlüsselte Exports von Credentials sind strikt untersagt.
+2. **Schlüssel-Isolation:** Datenbankschlüssel (DEK) und optionale OAuth-2.0-Tokens liegen ausschließlich im OS-Keyring (`KeyringStore`). Klartext-Schlüsseldateien, Token-Logging oder unverschlüsselte Exports von Credentials sind strikt untersagt. Ausnahme Portable-Modus: Der Datenbankschlüssel ist die Nutzer-Passphrase. Weitere Geheimnisse liegen nur für die laufende Sitzung im Arbeitsspeicher und werden nie auf Disk geschrieben.
 3. **DSGVO-Rechte:** Die App bietet sowohl einen maschinenlesbaren DSGVO-Datenexport (`JSON + Markdown`) als auch einen zweistufig bestätigten, rückstandslosen **In-App-Komplett-Wipe** (`WipeService`), der auch iOS-/Android-Keychain-Einträge entfernt, einen verknüpften externen Obsidian-Vault jedoch niemals destruktiv verändert.
 4. **Anti-Dark-Pattern & Anti-Neuromythen:**
    - Keine strafenden Streaks, keine Punkte-/XP-Ranglisten, kein Konfetti, keine Zeitdruck-Countdowns, keine Ablenkungen in Fokus-Zone B.
@@ -490,8 +490,9 @@ Rechnet strikt in **Sekunden** über `budgetSeconds = budgetMinutes * 60` (`120 
 - Jede Lernaktion schreibt ein unveränderliches `ReviewEvent` mit:
   - `phase`: `'comprehension'` | `'srs_recall'` | `'leech_rehab'` | `'calibration'`
   - `outcome`: `'passed'` | `'failed'` | `'skipped'`
-  - `fsrsRating`: `null` (bei `comprehension`, `leech_rehab`, `calibration`) oder `1` (*Again*), `2` (*Hard*), `3` (*Good*), `4` (*Easy*) bei `srs_recall`.
+  - `fsrsRating`: `null` (bei `comprehension`, `leech_rehab`, `calibration` sowie bei `outcome == 'skipped'`) oder `1` (*Again*), `2` (*Hard*), `3` (*Good*), `4` (*Easy*) bei bewertetem `srs_recall`.
   - `elaborationTimeMs`: reine Verarbeitungs-/Denkzeit in Millisekunden.
+- **Übersprungene Events (`outcome == 'skipped'`):** Ein Event mit `outcome == 'skipped'` (in jeder Phase, einschließlich `srs_recall` mit `fsrsRating == null`) ändert weder FSRS-Werte noch `lifecycleState` (deterministischer No-Op).
 - **Denkzeit-Schutz-Invariante (`UT-05`):** `elaborationTimeMs` beeinflusst **niemals** `fsrsDifficulty` oder `fsrsStability`. Langsames, gründliches Nachdenken wird nicht bestraft.
 
 ### Teil 3.2 — Zielretention & Rettungsfenster
@@ -861,6 +862,7 @@ Jede `.md`-Inhaltsdatei (z. B. `assets/content/es_pro_a1_b1/es_a1_042_el_pato.md
   - Zone 2 → `<executableDir>/portable_data/cache/`
   - Zone 3 → `<executableDir>/portable_data/userdata/`
   - `requiresPassphraseUnlock == true` (da kein fester Host-OS-Keyring vorausgesetzt werden kann).
+  - Der Portable-Modus liest, schreibt und löscht niemals Einträge im OS-Keyring des Host-Rechners, da sie zu einer installierten App gehören können. Das gilt für Export, Restore, Wipe und Uninstall.
 
 ### Teil 6.2 — Keyring, `.lernbackup`, In-App-Wipe & Desktop-Uninstall
 
@@ -875,12 +877,12 @@ Jede `.md`-Inhaltsdatei (z. B. `assets/content/es_pro_a1_b1/es_a1_042_el_pato.md
    - **Pre-Update-Snapshot-Rotation:** Vor Schema-/Content-Updates wird automatisch ein Snapshot in `backups/` abgelegt; es bleiben stets maximal die **letzten 5 Snapshots** erhalten (älteste werden rotiert).
 3. **`WipeService` (`wipe_service.dart`):**
    - Schließt `AppDatabase` geordnet.
-   - Löscht restlos: Zone 3 App-DB (`lernapp.db`, `-wal`, `-shm`, `-journal`), `backups/`, Zone 2 Cache und **alle** `KeyringStore`-Einträge (essentiell auf iOS/Android, da iOS-Keychain-Einträge App-Deinstallationen überleben).
+   - Löscht restlos: Zone 3 App-DB (`lernapp.db`, `-wal`, `-shm`, `-journal`), `backups/`, Zone 2 Cache und **alle** `KeyringStore`-Einträge (essentiell auf iOS/Android, da iOS-Keychain-Einträge App-Deinstallationen überleben). Im Portable-Modus bleibt der OS-Keyring des Host-Rechners unberührt.
    - **Tabu:** Ein konfigurierter externer `obsidianVaultPath` wird **niemals** gelöscht oder modifiziert.
 4. **`DesktopUninstallHelper` (`desktop_uninstall_helper.dart`):**
    - Unterstützt das CLI-Flag `--uninstall` sowie eine GUI-Vorbereitung auf Desktop:
      - **Option A:** Nur App/Zone 1 + Zone 2 entfernen, Zone 3 (`lernapp.db` & `backups/`) behalten.
-     - **Option B:** Optionales `.lernbackup` exportieren + Zone 2, Zone 3 App-Daten und `KeyringStore` rückstandslos löschen; ein externer Obsidian-Vault bleibt garantiert unberührt.
+     - **Option B:** Optionales `.lernbackup` exportieren + Zone 2, Zone 3 App-Daten und `KeyringStore` rückstandslos löschen; ein externer Obsidian-Vault bleibt garantiert unberührt. Im Portable-Modus bleibt der OS-Keyring des Host-Rechners unberührt.
 
 ### Teil 6.3 — Obsidian-Vault-Importer & Markdown-Sanitizer
 

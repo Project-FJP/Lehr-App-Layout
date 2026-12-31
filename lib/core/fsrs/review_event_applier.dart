@@ -93,6 +93,25 @@ class ReviewEventApplier {
 
       case ReviewPhase.srsRecall:
         final int? rating = event.fsrsRating;
+        if (event.outcome == ReviewOutcome.skipped) {
+          if (rating != null &&
+              (rating < FsrsRating.again || rating > FsrsRating.easy)) {
+            throw ArgumentError.value(
+              rating,
+              'event.fsrsRating',
+              'srs_recall phase requires fsrsRating in 1..4 when provided.',
+            );
+          }
+          if (state.lifecycleState == LifecycleState.archived) {
+            if (strictLifecycleGuards) {
+              throw StateError(
+                'Cannot apply ${event.phase} event to ARCHIVED chunk ${state.chunkId}.',
+              );
+            }
+            return state.copyWith(lastEventId: event.eventId, updatedAtUtc: ts);
+          }
+          return state.copyWith(lastEventId: event.eventId, updatedAtUtc: ts);
+        }
         if (rating == null || rating < FsrsRating.again || rating > FsrsRating.easy) {
           throw ArgumentError.value(
             rating,

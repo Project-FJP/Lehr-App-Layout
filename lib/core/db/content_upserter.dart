@@ -209,7 +209,7 @@ ON CONFLICT(chunk_id) DO UPDATE SET
   ContentUpsertOutcome upsertChunk(MicroChunkRecord chunk) {
     final SemVer incomingVersion = SemVer.parse(chunk.contentVersion);
     final ResultSet existingRows = _db.select(
-      'SELECT content_version, status FROM micro_chunks WHERE chunk_id = ?;',
+      'SELECT content_version FROM micro_chunks WHERE chunk_id = ?;',
       <Object?>[chunk.chunkId],
     );
 
@@ -220,7 +220,6 @@ ON CONFLICT(chunk_id) DO UPDATE SET
 
     final SemVer existingVersion =
         SemVer.parse(existingRows.single['content_version']! as String);
-    final String existingStatus = existingRows.single['status']! as String;
     if (incomingVersion < existingVersion) {
       throw ArgumentError(
         'Content version downgrade rejected for ${chunk.chunkId}: '
@@ -230,7 +229,16 @@ ON CONFLICT(chunk_id) DO UPDATE SET
 
     _executeUpsert(chunk);
 
-    if (existingStatus == 'archived' && chunk.status == 'active') {
+    if (chunk.status == 'archived') {
+      _db.execute(
+        '''
+        UPDATE user_progress_state
+        SET lifecycle_state = 'ARCHIVED', updated_at_utc = ?
+        WHERE chunk_id = ? AND lifecycle_state <> 'ARCHIVED';
+        ''',
+        <Object?>[chunk.updatedAtUtc, chunk.chunkId],
+      );
+    } else if (chunk.status == 'active') {
       _db.execute(
         '''
         UPDATE user_progress_state

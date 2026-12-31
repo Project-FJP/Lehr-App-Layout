@@ -93,6 +93,23 @@ class EventReplayEngine {
       }
     }
 
+    if (initialState != null) {
+      final int? watermarkUtc = initialState.lastReviewUtc != null &&
+              initialState.lastEventId != null
+          ? math.max(initialState.lastReviewUtc!, initialState.updatedAtUtc)
+          : (initialState.lastReviewUtc ??
+              (initialState.lastEventId != null
+                  ? initialState.updatedAtUtc
+                  : null));
+      if (watermarkUtc != null && canonical.first.timestampUtc <= watermarkUtc) {
+        throw ArgumentError(
+          'Cannot incrementally replay event ${canonical.first.eventId} '
+          '(timestampUtc: ${canonical.first.timestampUtc}) onto initialState '
+          'with watermark $watermarkUtc; perform a full replay from all chunk events.',
+        );
+      }
+    }
+
     UserProgressState state = initialState ??
         UserProgressState.initial(
           chunkId: expectedChunkId,

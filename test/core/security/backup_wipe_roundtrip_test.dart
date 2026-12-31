@@ -677,11 +677,25 @@ void main() {
       seedDatabase(mismatchDb);
       mismatchDb.close();
       final String badKeyBackupPath = p.join(root.path, 'bad_db_key.lernbackup');
-      await backupService.exportBackup(
-        zones: srcMismatchZones,
-        keyringStore: srcMismatchKeyring,
-        passphrase: 'backup-passphrase-123',
+      await expectLater(
+        () => backupService.exportBackup(
+          zones: srcMismatchZones,
+          keyringStore: srcMismatchKeyring,
+          passphrase: 'backup-passphrase-123',
+          outputPath: badKeyBackupPath,
+          createdAtUtc: baseUtc,
+        ),
+        throwsA(isA<BackupVerificationException>()),
+      );
+      expect(File(badKeyBackupPath).existsSync(), isFalse);
+
+      // Build the cryptographically valid .lernbackup directly so the restore
+      // check for a mismatched embedded DB key stays exercised without weakening.
+      await _writeAuthenticBackupArchive(
         outputPath: badKeyBackupPath,
+        dbBytes: File(srcMismatchZones.databasePath).readAsBytesSync(),
+        databaseKey: wrongBackupDek,
+        passphrase: 'backup-passphrase-123',
         createdAtUtc: baseUtc,
       );
 
@@ -866,20 +880,214 @@ void main() {
         }
       }
     });
+
+    test('enforces portable passphrase validation, requires passphrase on standard->portable restore, and reports keyringCleared=false on portable wipe', () async {
+      final Directory root =
+          Directory.systemTemp.createTempSync('lernapp_portable_guard_');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      final AppZones portableZones = createTempZones(root).copyWith(
+        isPortable: true,
+        requiresPassphraseUnlock: true,
+      );
+      final AppZones stdZones = createTempZones(
+        Directory(p.join(root.path, 'std'))..createSync(recursive: true),
+      );
+      const String portablePass = 'portable-secret-pass';
+      final String stdDek = generateRandomHexKey();
+
+      final AppDatabase portableDb = AppDatabase.open(
+        path: portableZones.databasePath,
+        encryptionKey: portablePass,
+        requireEncryption: true,
+        factory: const NativeSqlite3DatabaseFactory(),
+      );
+      seedDatabase(portableDb);
+      portableDb.close();
+
+      final AppDatabase stdDb = AppDatabase.open(
+        path: stdZones.databasePath,
+        encryptionKey: stdDek,
+        requireEncryption: true,
+        factory: const NativeSqlite3DatabaseFactory(),
+      );
+      seedDatabase(stdDb);
+      stdDb.close();
+
+      final _HookedKeyringStore forbiddenKeyring = _HookedKeyringStore(
+        initialEntries: <String, String>{KeyringKeys.databaseKey: stdDek},
+        onRead: (String key) =>
+            throw StateError('Portable mode must never read host keyring'),
+        onWrite: (String key, String value) =>
+            throw StateError('Portable mode must never write host keyring'),
+        onDelete: (String key) =>
+            throw StateError('Portable mode must never delete from host keyring'),
+        onDeleteAll: () =>
+            throw StateError('Portable mode must never clear host keyring'),
+      );
+
+      final BackupService backupService = BackupService(
+        kdfConfig: Argon2idConfig.fastForTests,
+      );
+
+      // Portable export with wrong databasePassphrase aborts without creating archive.
+      final String wrongPassOut = p.join(root.path, 'wrong_pass.lernbackup');
+      await expectLater(
+        () => backupService.exportBackup(
+          zones: portableZones,
+          keyringStore: forbiddenKeyring,
+          passphrase: 'backup-passphrase-123',
+          outputPath: wrongPassOut,
+          databasePassphrase: 'wrong-db-passphrase',
+          createdAtUtc: baseUtc,
+        ),
+        throwsA(isA<BackupVerificationException>()),
+      );
+      expect(File(wrongPassOut).existsSync(), isFalse);
+
+      // Portable export with correct databasePassphrase succeeds without touching host keyring.
+      final String okPassOut = p.join(root.path, 'ok_pass.lernbackup');
+      await backupService.exportBackup(
+        zones: portableZones,
+        keyringStore: forbiddenKeyring,
+        passphrase: 'backup-passphrase-123',
+        outputPath: okPassOut,
+        databasePassphrase: portablePass,
+        createdAtUtc: baseUtc,
+      );
+      expect(File(okPassOut).existsSync(), isTrue);
+
+      // Standard backup restored into portable install without databasePassphrase aborts cleanly.
+      final InMemoryKeyringStore stdKeyring = InMemoryKeyringStore();
+      await stdKeyring.write(KeyringKeys.databaseKey, stdDek);
+      final String stdBackupPath = p.join(root.path, 'std.lernbackup');
+      await backupService.exportBackup(
+        zones: stdZones,
+        keyringStore: stdKeyring,
+        passphrase: 'backup-passphrase-123',
+        outputPath: stdBackupPath,
+        createdAtUtc: baseUtc,
+      );
+
+      await expectLater(
+        () => backupService.restoreBackup(
+          backupPath: stdBackupPath,
+          passphrase: 'backup-passphrase-123',
+          zones: portableZones,
+          keyringStore: forbiddenKeyring,
+        ),
+        throwsA(isA<BackupVerificationException>()),
+      );
+      final AppDatabase stillPortable = AppDatabase.open(
+        path: portableZones.databasePath,
+        encryptionKey: portablePass,
+        requireEncryption: true,
+        factory: const NativeSqlite3DatabaseFactory(),
+      );
+      stillPortable.close();
+
+      // Portable wipe leaves host keyring untouched and reports keyringCleared == false.
+      final WipeReport report = await const WipeService().wipeAllAppData(
+        zones: portableZones,
+        keyringStore: forbiddenKeyring,
+      );
+      expect(report.keyringCleared, isFalse);
+      expect(File(portableZones.databasePath).existsSync(), isFalse);
+    });
   });
+}
+
+Future<void> _writeAuthenticBackupArchive({
+  required String outputPath,
+  required Uint8List dbBytes,
+  required String? databaseKey,
+  required String passphrase,
+  required int createdAtUtc,
+}) async {
+  final bool requiresPassphraseUnlock = databaseKey == null;
+  final List<int> salt = List<int>.generate(16, (int i) => i + 1);
+  final List<int> nonce = List<int>.generate(12, (int i) => i + 1);
+
+  List<int> canonicalJson(Map<String, Object?> map) {
+    final List<String> keys = map.keys.toList()..sort();
+    return utf8.encode(
+      jsonEncode(<String, Object?>{for (final String k in keys) k: map[k]}),
+    );
+  }
+
+  Future<String> sha256Hex(List<int> bytes) async {
+    final Hash hash = await Sha256().hash(bytes);
+    return hash.bytes
+        .map((int b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
+
+  final Map<String, Object?> aad = <String, Object?>{
+    'format_version': 1,
+    'created_at_utc': createdAtUtc,
+    'kdf': 'argon2id',
+    'kdf_memory_kib': Argon2idConfig.fastForTests.memoryKiB,
+    'kdf_iterations': Argon2idConfig.fastForTests.iterations,
+    'kdf_parallelism': Argon2idConfig.fastForTests.parallelism,
+    'cipher': 'aes-256-gcm',
+    'requires_passphrase_unlock': requiresPassphraseUnlock,
+    'salt_b64': base64Encode(salt),
+    'nonce_b64': base64Encode(nonce),
+  };
+  final SecretKey derivedKey = await Argon2id(
+    memory: Argon2idConfig.fastForTests.memoryKiB,
+    iterations: Argon2idConfig.fastForTests.iterations,
+    parallelism: Argon2idConfig.fastForTests.parallelism,
+    hashLength: Argon2idConfig.fastForTests.hashLength,
+  ).deriveKeyFromPassword(password: passphrase, nonce: salt);
+  final SecretBox box = await AesGcm.with256bits().encrypt(
+    utf8.encode(
+      jsonEncode(<String, Object?>{
+        'db_bytes_b64': base64Encode(dbBytes),
+        'database_key': databaseKey,
+        'requires_passphrase_unlock': requiresPassphraseUnlock,
+      }),
+    ),
+    secretKey: derivedKey,
+    nonce: nonce,
+    aad: canonicalJson(aad),
+  );
+  final Map<String, Object?> manifest = <String, Object?>{
+    ...aad,
+    'mac_b64': base64Encode(box.mac.bytes),
+    'payload_sha256': await sha256Hex(box.cipherText),
+  };
+  manifest['manifest_sha256'] = await sha256Hex(canonicalJson(manifest));
+  File(outputPath).writeAsStringSync(
+    jsonEncode(<String, Object?>{
+      'manifest': manifest,
+      'ciphertext_b64': base64Encode(box.cipherText),
+    }),
+  );
 }
 
 class _HookedKeyringStore implements KeyringStore {
   _HookedKeyringStore({
     Map<String, String> initialEntries = const <String, String>{},
+    this.onRead,
     this.onWrite,
+    this.onDelete,
+    this.onDeleteAll,
   }) : _entries = Map<String, String>.from(initialEntries);
 
   final Map<String, String> _entries;
+  final void Function(String key)? onRead;
   final void Function(String key, String value)? onWrite;
+  final void Function(String key)? onDelete;
+  final void Function()? onDeleteAll;
 
   @override
-  Future<String?> read(String key) async => _entries[key];
+  Future<String?> read(String key) async {
+    onRead?.call(key);
+    return _entries[key];
+  }
 
   @override
   Future<void> write(String key, String value) async {
@@ -889,11 +1097,13 @@ class _HookedKeyringStore implements KeyringStore {
 
   @override
   Future<void> delete(String key) async {
+    onDelete?.call(key);
     _entries.remove(key);
   }
 
   @override
   Future<void> deleteAll() async {
+    onDeleteAll?.call();
     _entries.clear();
   }
 }

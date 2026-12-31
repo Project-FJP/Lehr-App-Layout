@@ -122,7 +122,7 @@ Harte Leitplanken & Schnittstellen-Vertrag:
 - Paketname in `pubspec.yaml` ist exakt `lernapp`; interne Imports nutzen ausschließlich `package:lernapp/...` (Ausnahme ab Schritt 15: relativer Test-Import `../../tool/content_linter.dart`).
 - Dart-Bezeichner strikt `camelCase`, SQLite-/JSON-/YAML-Schlüssel exakt `snake_case` gemäß `SPEC_V4.md` über `toMap()` / `fromMap()`.
 - Zeit-Einheiten niemals mischen: Alle `*_utc` / `*Utc`-Werte sind `int` Unix-Epoch-Sekunden (UTC); alle `*_ms` / `*Ms`-Werte sind `int` Millisekunden.
-- Ausschließlich die in Schritt 01 deklarierten Pakete (`flutter`, `sqlite3`, `sqlcipher_flutter_libs`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `flutter_test`) plus Dart-/Flutter-SDK nutzen.
+- Ausschließlich die in Schritt 01 deklarierten Pakete (`flutter`, `sqlite3`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `flutter_test`) plus Dart-/Flutter-SDK nutzen.
 - Null Platzhalter, keine `TODO`-Kommentare, kein `DateTime.now()` in FSRS-/Replay-Pfaden, kein `ON DELETE CASCADE` auf Nutzertabellen, kein `INSERT OR REPLACE` beim Content-Upsert.
 - Bearbeite pro Schritt ausschließlich dessen definierte Zieldateien; bestehende Dateien aus früheren Schritten nur dann anfassen, wenn ein echter Widerspruch zu `SPEC_V4.md` vorliegt (Entscheidung explizit protokollieren).
 
@@ -181,7 +181,7 @@ Prüfe den Ist-Code kompromisslos gegen `SPEC_V4.md` insbesondere auf diese Hoch
 2. FSRS-6, Leech-Automat & Offline-Replay:
    - Gilt `R(S, S) == 0.90` exakt durch gekoppeltes `factor = pow(0.9, -1.0 / w20) - 1.0`?
    - Ist `DateTime.now()` in `applyReviewEvent` und im Replay zu 100 % ausgeschlossen?
-   - Stimmen alle Zeit-Einheiten (`*_utc` in `int` Sekunden vs. `*_ms` in `int` Millisekunden, z. B. `+ 600` für 10 Min, `+ 300` für 5 Min Drift-Clamp, `20000` für 20s Denkzeit, `2000` für 2s Debounce)?
+   - Stimmen alle Zeit-Einheiten (`*_utc` in `int` Sekunden vs. `*_ms` in `int` Millisekunden, z. B. `+ 600` für 10 Min, `20000` für 20s Denkzeit, `2000` für 2s Debounce)?
    - Kann eine rehabilitierte Leech-Karte bei späteren `Good`-Reviews fälschlich wieder in `LEECH_PAUSED` zurückfallen?
 3. Didaktik, UI-Ruhe, Obsidian & Research-Privacy (sofern in der Etappe bereits enthalten):
    - Minimalpaar-Vorrang vor Akzent-/Levenshtein-Toleranz (`IT-02`), Einzel-Chunk-Wertung ohne Kollektivstrafe in `deep_match_memory` (`UT-03`), echte Sekunden-Budgetierung (`UT-02`).
@@ -231,7 +231,7 @@ Für JEDEN Auftrag gelten ausnahmslos diese Betriebsregeln:
    - Paketname in `pubspec.yaml`: exakt `lernapp` -> alle internen Imports über `package:lernapp/...` (Ausnahme in Schritt 15: relativer Test-Import `../../tool/content_linter.dart`).
    - Namens-Mapping: Dart-Klassen/-Felder strikt `camelCase` (z. B. `timestampUtc`, `lastReviewUtc`, `nextReviewUtc`, `fsrsRating`, `elaborationTimeMs`, `needsRecheck`, `lapsesSinceLeech`), SQLite-Spalten und JSON-/YAML-Keys exakt `snake_case` laut `SPEC_V4.md` via `toMap()` / `fromMap()`.
    - Zeit-Einheiten: Alle `*_utc` / `*Utc`-Felder sind `int` Unix-Epoch-Sekunden (UTC); alle `*_ms` / `*Ms`-Felder sind `int` Millisekunden.
-   - Abhängigkeiten: Ausschließlich Pakete aus Schritt 01 (`flutter`, `sqlite3`, `sqlcipher_flutter_libs`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `flutter_test`) plus Dart-/Flutter-SDK (`dart:io` `HttpClient`, `MethodChannel`) verwenden.
+   - Abhängigkeiten: Ausschließlich Pakete aus Schritt 01 (`flutter`, `sqlite3`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `flutter_test`) plus Dart-/Flutter-SDK (`dart:io` `HttpClient`, `MethodChannel`) verwenden.
 3. ERST ABNAHME, DANN VOLLSTÄNDIGER CODE:
    - Gib zuerst ein ultrakompaktes Prüf-Protokoll aus (`FREIGABEFÄHIG` oder `KORREKTUR / NEUANLAGE NÖTIG` + konkrete Befunde).
    - Gib direkt darunter für jede fehlende oder zu korrigierende Zieldatei den zu 100 % vollständigen, sofort kompilierbaren Code mit exaktem Dateipfad als Überschrift aus (bei fehlerfreien Bestandsdateien nur: `DATEI UNVERÄNDERT FREIGEGEBEN: <Pfad>`).
@@ -246,7 +246,7 @@ AUDIT: Prüfe die angehängte `SPEC_V4.md` gegen die angehängte `ABNAHME_SERIE_
 Prüf-Schwerpunkte:
 1. Spalten- & Typ-Deckungsgleichheit aller 13 SQLite-/SQLCipher-Tabellen und 3 Indizes (Teil 1.2) mit den Anforderungen in Schritt 02, 04, 05, 14 und 15.
 2. Deckungsgleichheit des JSON-Schemas `micro_chunk.schema.json` (Teil 5.1) mit allen 13 CI-Linter-Regeln (Teil 5.3), den 9 Spiel-Engines (Schritte 07–09) und dem Referenzpaket `es_pro_a1_b1` (Schritt 15).
-3. Mathematische und zustandslogische Vollständigkeit der FSRS-6-Formeln, der 21 Default-Gewichte (`fsrs6_default_v1`), des `10 Min`-Learning-Steps, des Leech-Automaten und des Clock-Drift-Clampings.
+3. Mathematische und zustandslogische Vollständigkeit der FSRS-6-Formeln, der 21 Default-Gewichte (`fsrs6_default_v1`), des `10 Min`-Learning-Steps, des Leech-Automaten und der einmaligen Zeitstempel-Festlegung.
 4. Vollständigkeit und korrekte Evidenz-Klassifikation aller Pflichtquellen und 2026er Studien aus Teil 7 für Schritt 14 (Regel 13), Schritt 15 (`StudyNewsItem`) und Schritt 16 (`README.md`).
 
 Ausgabeformat:

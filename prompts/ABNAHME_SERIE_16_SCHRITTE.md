@@ -14,7 +14,7 @@ Alle 16 Schritte, sämtliche 71 Zieldateien, alle Test-IDs (`UT-01`–`UT-05`, `
 2. **Explizite Read-Only `Kontext-Referenzen` in Schritten `02`–`16`:** Jeder Schritt listet die genau benötigten Vor-Schritt-Dateien nur zum Lesen (nicht zur Neuausgabe), um Signatur-Drift zwischen isolierten Durchläufen zu verhindern.
 3. **Dateinamen-Fix in Schritt 13:** Großbuchstaben-Tippfehler `connection_smith_And_cloze_widgets.dart` direkt in der Zieldatei-Liste zu `connection_smith_and_cloze_widgets.dart` korrigiert.
 4. **Linter-/README-Reihenfolge-Fix (`14 -> 15 -> 16`):** `tool/content_linter.dart` exportiert eine importierbare Klasse `ContentLinter` mit `bool requireReadme = true`, sodass Schritt 15 (`es_pro_pack_validation_test.dart`, relativer Import `../../tool/content_linter.dart`) bereits vor Anlage von `README.md` (Schritt 16) mit `requireReadme: false` prüfen kann; CLI und Schritt 16 erzwingen `requireReadme: true` (alle 13 Regeln).
-5. **SQLCipher Headless-Test-Vertrag (`01` & `02`):** Konkretisierung auf `sqlite3` (Dart FFI) + `sqlcipher_flutter_libs` (lauffähig sowohl in Flutter-Apps als auch in Headless-Linux-Tests gegen System-`libsqlcipher.so`), ergänzend zum injizierbaren `DatabaseFactoryPort`.
+5. **SQLCipher Headless-Test-Vertrag (`01` & `02`):** Konkretisierung auf `sqlite3` (Dart FFI) mit dem Build-Hook `source: sqlcipher4` gemäß `SPEC_V4.md` Teil 0.1 (lauffähig sowohl in Flutter-Apps als auch in Headless-Tests; `sqlcipher_flutter_libs` ist verboten), ergänzend zum injizierbaren `DatabaseFactoryPort`.
 6. **Antigravity-Startbefehl mit verifizierten Skills & `/Aktionen`:** Ergänzt um einen sofort nutzbaren Master-Startbefehl inklusive real existierender Skills (ohne Vermischung mit reinen Nutzer-`/Aktionen`).
 
 ---
@@ -73,8 +73,8 @@ Für JEDEN einzelnen Schritt-Prompt gelten ausnahmslos diese Betriebsregeln:
 2. VERBINDLICHER PAKET-, NAMENS-, ZEIT- & ABHÄNGIGKEITSVERTRAG:
    - Paketname in `pubspec.yaml` ist exakt `lernapp`. Alle internen Imports nutzen ausschließlich `package:lernapp/...` (Ausnahme: Test-Import von `tool/content_linter.dart` über relativen Pfad `../../tool/content_linter.dart`).
    - Namens-Mapping: Dart-Klassen, -Methoden und -Felder nutzen konsequent idiomatisches `camelCase` (z. B. `timestampUtc`, `lastReviewUtc`, `nextReviewUtc`, `fsrsRating`, `elaborationTimeMs`, `needsRecheck`, `lapsesSinceLeech`). SQLite-Spalten sowie JSON-/YAML-Keys nutzen exakt die `snake_case`-Namen aus `SPEC_V4.md` via `toMap()` / `fromMap()`.
-   - Zeit-Einheiten: ALLE `*_utc` / `*Utc`-Felder (`timestampUtc`, `rawTimestampUtc`, `lastReviewUtc`, `nextReviewUtc`, `updatedAtUtc`, `syncAnchorUtc`) sind `int` Unix-Epoch-Sekunden (UTC) (konsistent mit `+ 600` = 10 Min in Schritt 04 und `+ 300` = 5 Min Drift-Clamp in Schritt 05). ALLE `*_ms` / `*Ms`-Felder (`elaborationTimeMs`, `elapsedMs`, `20000`, `2000`) sind `int` Millisekunden.
-   - Abhängigkeits-Grenze: Es dürfen ausschließlich Pakete aus Schritt 01 (`flutter`, `sqlite3`, `sqlcipher_flutter_libs`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `flutter_test`) sowie Dart-/Flutter-SDK-Bibliotheken (z. B. `dart:io` `HttpClient`, `MethodChannel`) importiert werden – keine undeklarierten Drittpakete für HTTP, State-Management oder Keyring.
+   - Zeit-Einheiten: ALLE `*_utc` / `*Utc`-Felder (`timestampUtc`, `rawTimestampUtc`, `lastReviewUtc`, `nextReviewUtc`, `updatedAtUtc`) sind `int` Unix-Epoch-Sekunden (UTC) (konsistent mit `+ 600` = 10 Min in Schritt 04 und `timestampUtc = max(rawTimestampUtc, prevDeviceTimestampUtc + 1)` einmalig durch das schreibende Gerät in Schritt 05). ALLE `*_ms` / `*Ms`-Felder (`elaborationTimeMs`, `elapsedMs`, `20000`, `2000`) sind `int` Millisekunden.
+   - Abhängigkeits-Grenze: Es dürfen ausschließlich Pakete aus Schritt 01 (`flutter`, `sqlite3`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `flutter_test`) sowie Dart-/Flutter-SDK-Bibliotheken (z. B. `dart:io` `HttpClient`, `MethodChannel`) importiert werden – keine undeklarierten Drittpakete für HTTP, State-Management oder Keyring.
 3. ERST ABNAHME, DANN VOLLSTÄNDIGER CODE:
    - Prüfe mitgelieferten Ist-Code Punkt für Punkt gegen die Abnahmekriterien des Schritts.
    - Gib zuerst ein ultrakompaktes Prüf-Protokoll aus: Urteil (`FREIGABEFÄHIG` oder `KORREKTUR / NEUANLAGE NÖTIG`) + Stichpunkte zu gefundenen Fehlern/Lücken.
@@ -158,7 +158,7 @@ Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 0.2, 6.1 & 6.2) auf folgende Abnahmekriterien:
 1. `KeyringStore` kapselt OS-Keyring-Zugriffe hinter einem Interface (inkl. `MethodChannel`-Adapter-Hülle ohne undeklarierte Drittpakete) und `InMemoryKeyringStore` für Headless-Tests; niemals landen Schlüssel oder OAuth-Tokens in Klartext-Dateien oder Logs.
 2. `BackupService` erstellt und prüft portable `.lernbackup`-Archive: Der SQLCipher-DEK bzw. Datenbank-Export wird mittels Argon2id-abgeleitetem Schlüssel + AES-256-GCM (`package:cryptography`) verschlüsselt und durch ein SHA-256-Manifest gegen Manipulation geschützt. Zusätzlich unterstützt `BackupService` eine automatische Pre-Update-Snapshot-Rotation (behält die letzten 5 Snapshots).
-3. `WipeService` setzt den DSGVO-konformen In-App-Komplett-Reset um (zwingend auch für iOS/Android, da iOS-Keychain-Einträge OS-Deinstallationen überleben): Schließt DB, löscht Zone 3 App-DB + Backups + Zone 2 Cache + alle `KeyringStore`-Einträge restlos, rührt aber einen verknüpften externen Obsidian-Vault-Ordner NIEMALS destruktiv an.
+3. `WipeService` setzt den DSGVO-konformen In-App-Komplett-Reset um (zwingend auch für iOS/Android, da iOS-Keychain-Einträge OS-Deinstallationen überleben): Schließt DB, löscht Zone 3 App-DB + Backups + Zone 2 Cache + alle `KeyringStore`-Einträge restlos, rührt aber einen verknüpften externen Obsidian-Vault-Ordner NIEMALS destruktiv an. Im Portable-Modus bleibt der OS-Keyring des Host-Rechners unberührt.
 4. `backup_wipe_roundtrip_test.dart` verifiziert `IT-03` (Export mit Passphrase -> Komplett-Wipe -> Restore stellt identische Daten wieder her; falsche Passphrase oder korrupte Prüfsumme schlägt deterministisch fehl).
 
 Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dieses Schritts.
@@ -193,7 +193,7 @@ Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dies
 
 ---
 
-## Schritt 05/16 — Deterministisches Event-Replay, Clock-Drift-Clamping & Encrypted Sync-Segmente (`UT-05b`)
+## Schritt 05/16 — Deterministisches Event-Replay, Einmalige Zeitstempel-Festlegung & Encrypted Sync-Segmente (`UT-05b`)
 
 ```text
 ABNAHME & FERTIGSTELLUNG – SCHRITT 05/16: Offline-First Event-Replay & Serverless Sync-Segmente
@@ -559,7 +559,7 @@ Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 6.2, 6.4 & Teil 7) auf 
    - Fängt `403 PERMISSION_DENIED` bei Google-Workspace-Konten sauber ab und fällt nahtlos auf Gemini API File Search Grounded RAG zurück,
    - Sendet NIEMALS `review_events` oder persönliche Geschichten; fügt anonymisierte Leech-Konzepttitel NUR bei `includeAnonymizedLeeches == true` UND `leech_research_opt_in == 1` an.
 2. `grounded_search_screen.dart` (`S-06`): Zeigt geerdete Antworten mit klickbaren Quellenverweisen auf die eigenen `MicroChunks`, Notebook-Sync-Trigger (mit explizitem Opt-In-Schalter für Leech-Themen) und Deep-Link zu Gemini Notebook.
-3. `desktop_uninstall_helper.dart` + `main.dart`: Unterstützt `--uninstall`-CLI-Flag und GUI-Deinstallationsvorbereitung auf Desktop (Option A: Zone 3 behalten vs. Option B: Export + App-Daten/Keyring löschen, externer Obsidian-Vault bleibt unberührt) und verdrahtet in `main.dart` alle Repositories, Engines, Seed-Daten und MD3-Screens (inkl. aller Zone-B-Widgets aus Schritt 13) fehlerfrei.
+3. `desktop_uninstall_helper.dart` + `main.dart`: Unterstützt `--uninstall`-CLI-Flag und GUI-Deinstallationsvorbereitung auf Desktop (Option A: Zone 3 behalten vs. Option B: Export + App-Daten/Keyring löschen – im Portable-Modus bleibt der OS-Keyring des Host-Rechners unberührt; externer Obsidian-Vault bleibt unberührt) und verdrahtet in `main.dart` alle Repositories, Engines, Seed-Daten und MD3-Screens (inkl. aller Zone-B-Widgets aus Schritt 13) fehlerfrei.
 4. `README.md` enthält vollständig die Sektion *„Wissenschaftliche Grundlagen, Erfinder & Quellen“* aus SPEC_V4.md Teil 7 (inkl. *Ebbinghaus, Woźniak, Jarrett Ye/FSRS, Sweller, Barrouillet & Camos, Roediger & Karpicke, Bjork & Bjork, Paivio, Mayer/Clark/Harp, Slamecka & Graf, Koriat/Dunlosky, Feynman, Atkinson & Raugh, Bower & Clark, Engelkamp/Cohen, Barsalou, Ronca et al. 2026, Wen et al. 2026*).
 5. `release_gate_smoke_test.dart` startet die App im Widget-Test (Onboarding -> Heute-Dashboard -> Session-Start in Zone B), prüft die `README.md`-Pflichtquellen über `ContentLinter(requireReadme: true)` (alle 13 Regeln!) und verifiziert die 8 Security-Invarianten des `ResearchAdapter`s.
 
