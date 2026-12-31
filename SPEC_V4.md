@@ -41,10 +41,10 @@ Verbindliche technische Verträge (gelten für alle 71 Zieldateien der Schritte 
    - `assets/audio/`
    - `assets/images/`
 4. **Namens-Mapping (`camelCase` ↔ `snake_case`):**
-   - Sämtliche Dart-Klassen, -Methoden und -Felder nutzen strikt idiomatisches `camelCase` (z. B. `timestampUtc`, `rawTimestampUtc`, `lastReviewUtc`, `nextReviewUtc`, `updatedAtUtc`, `syncAnchorUtc`, `fsrsRating`, `elaborationTimeMs`, `needsRecheck`, `lapsesSinceLeech`).
+   - Sämtliche Dart-Klassen, -Methoden und -Felder nutzen strikt idiomatisches `camelCase` (z. B. `timestampUtc`, `rawTimestampUtc`, `lastReviewUtc`, `nextReviewUtc`, `updatedAtUtc`, `fsrsRating`, `elaborationTimeMs`, `needsRecheck`, `lapsesSinceLeech`).
    - Sämtliche SQLite-Tabellen-/Spaltennamen sowie JSON-/YAML-Keys nutzen exakt die `snake_case`-Bezeichner aus dieser Spezifikation, konvertiert über `toMap()` / `fromMap()`.
 5. **Zeit-Einheiten (strikt unvermischbar):**
-   - **Alle `*_utc` / `*Utc`-Felder** sind `int` **Unix-Epoch-Sekunden (UTC)** (z. B. `+ 600` = 10 Minuten Learning-Step, `+ 300` = 5 Minuten Clock-Drift-Toleranz, `86400` = 1 Tag).
+   - **Alle `*_utc` / `*Utc`-Felder** sind `int` **Unix-Epoch-Sekunden (UTC)** (z. B. `+ 600` = 10 Minuten Learning-Step, `86400` = 1 Tag).
    - **Alle `*_ms` / `*Ms`-Felder** sind `int` **Millisekunden** (z. B. `20000` = 20 s Denkzeit-Sperre, `2000` = 2 s Obsidian-Debounce, `elaborationTimeMs`, `elapsedMs`).
 6. **Referenz-Domainpaket (`es_pro_a1_b1`):**
    - Offline-Referenzmodul *Alltags- & Berufs-Spanisch (A1–B1)* mit mindestens 3 zyklenfreien `ConceptNodes`, mindestens 10 vollständigen `MicroChunks` (inkl. `es_a1_042_el_pato.md`), spielbarem 3×4-`deep_match_memory` und `concept_sorter` sowie mindestens 4 kuratierten `StudyNewsItem`-Einträgen.
@@ -332,16 +332,18 @@ CREATE INDEX IF NOT EXISTS idx_study_news_category_evidence
   1. Deduplizierung über `eventId` (UUIDv7).
   2. Strikte kanonische Sortierung nach `(timestampUtc ASC, deviceId ASC, eventId ASC)`.
   3. Deterministische Neuberechnung von `UserProgressState` ausschließlich aus den sortierten Events — identisches Ergebnis unabhängig von der Ankunftsreihenfolge der Geräte-Segmente.
-- **Deterministisches Client-Side Clock-Drift-Clamping beim Segment-Import:**
+- **Einmalige Zeitstempel-Festlegung durch das schreibende Gerät:**
   - Alle Zeitwerte in `int` Unix-Epoch-Sekunden (UTC).
-  - Für jedes Event eines Geräts gilt mit dem zuletzt gültigen Zeitstempel desselben Geräts `prevDeviceTimestampUtc` und dem Import-Anker `syncAnchorUtc`:
-    - Erstes Event eines Geräts (`prevDeviceTimestampUtc == null`): Liegt `rawTimestampUtc > syncAnchorUtc + 300`, wird `timestampUtc = syncAnchorUtc` gesetzt; andernfalls `timestampUtc = rawTimestampUtc`.
-    - Folge-Events (`prevDeviceTimestampUtc != null`): Liegt `rawTimestampUtc > syncAnchorUtc + 300` **oder** `rawTimestampUtc <= prevDeviceTimestampUtc`, wird gesetzt:
-      ```dart
-      timestampUtc = max(prevDeviceTimestampUtc + 1, min(rawTimestampUtc, syncAnchorUtc));
-      ```
-    - Andernfalls gilt `timestampUtc = rawTimestampUtc`.
-    - `rawTimestampUtc` bleibt unverändert gespeichert (Audit-Nachvollziehbarkeit).
+  - Das schreibende Gerät legt `timestampUtc` genau einmal beim Anlegen des Events fest, bevor es lokal gespeichert, repliziert oder in ein Segment geschrieben wird. `rawTimestampUtc` ist die abgelesene Geräteuhr, `prevDeviceTimestampUtc` der größte bisher vergebene `timestampUtc` desselben Geräts über alle Chunks (`null` beim ersten Event):
+    ```dart
+    timestampUtc = prevDeviceTimestampUtc == null
+        ? rawTimestampUtc
+        : max(rawTimestampUtc, prevDeviceTimestampUtc + 1);
+    ```
+  - Importierende Geräte übernehmen `timestampUtc` und `rawTimestampUtc` **unverändert**. Neuberechnung, Begrenzung oder ein Import-Anker sind verboten, da sonst jedes Gerät einen anderen Lernstand berechnet.
+  - Bereits vorhandene `eventId`s werden beim Import ignoriert und nie überschrieben.
+  - `rawTimestampUtc` bleibt unverändert gespeichert (Audit-Nachvollziehbarkeit).
+  - Bewusst akzeptierte Grenze: Eine falsch gestellte Geräteuhr wird nicht korrigiert, wirkt aber auf allen Geräten identisch. Nach einem Rücksprung der Uhr steigen die Zeitstempel in 1-Sekunden-Schritten, bis die Uhr den letzten Wert überholt.
 - **Mnemonic-Konfliktauflösung (`MnemonicMerger`):**
   - Deterministisches Last-Write-Wins nach `(updatedAtUtc DESC, deviceId DESC)` (bei gleichem `updatedAtUtc` gewinnt die lexikographisch größere `deviceId`).
   - Die unterlegene Fassung wird **verlustfrei** in `mnemonic_card_history` mit `archive_reason = 'lww_conflict'` gesichert.
@@ -942,7 +944,7 @@ Die Sektion *„Wissenschaftliche Grundlagen, Erfinder & Quellen“* in `README.
 | `UT-01` | 04/16 | `test/core/fsrs/fsrs_cold_start_and_leech_test.dart` | Exaktes `R(S, S) == 0.90`, Cold Start `comprehension` → `10 Min` (`+ 600` s) Learning-Step ohne `reps`-Erhöhung → bestandener Step setzt `reps = 1` & Mehrtages-Intervall `>= 1 Tag` |
 | `UT-04` | 04/16 | `test/core/fsrs/fsrs_cold_start_and_leech_test.dart` | Leech-Automat: 4× `srs_recall` `rating == 1` → `LEECH_PAUSED`; `leech_rehab` setzt `lapsesSinceLeech = 0` bei unverändertem `lapsesTotal`; spätere `Good`-Reviews werfen nie nach `LEECH_PAUSED` zurück |
 | `UT-05a` | 04/16 | `test/core/fsrs/fsrs_cold_start_and_leech_test.dart` | Denkzeit-Schutz (`elaborationTimeMs` beeinflusst niemals `Difficulty` oder `Stability`) & striktes `DateTime.now()`-Verbot |
-| `UT-05b` | 05/16 | `test/core/sync/deterministic_replay_test.dart` | Historisches Replay vor 20 Tagen unabhängig von Systemuhr, Out-of-Order-Geräte-Merge, Clock-Drift-Clamping (`+ 300` s), AES-256-GCM-Segmente & Mnemonic-Historien-Erhalt |
+| `UT-05b` | 05/16 | `test/core/sync/deterministic_replay_test.dart` | Historisches Replay vor 20 Tagen unabhängig von Systemuhr, Out-of-Order-Geräte-Merge, einmalige Zeitstempel-Festlegung durch das schreibende Gerät (Import unverändert, identischer Zustand bei beliebigem Importzeitpunkt), AES-256-GCM-Segmente & Mnemonic-Historien-Erhalt |
 | `UT-02` | 06/16 | `test/core/session/session_backlog_budget_test.dart` | DAG-Zyklen-Ablehnung, echtes Sekunden-Budget (`120s`/`300s`/`600s`), `0` neue Chunks bei Backlog `> 2 * budgetSeconds`, zweistufige Retentions-Sortierung & Interleaving |
 | `IT-02` | 07/16 | `test/core/games/minimal_pairs_and_smith_test.dart` | Minimalpaar-Vorrang (`"el plato"` und `"la pata"` gegen `"el pato"` → `Again (1)` mit `whyWrongMd`) + 20s-/3-Zeichen-Denkzeit-Sperre |
 | `UT-03` | 08/16 | `test/core/games/deep_match_memory_scoring_test.dart` | `DeepMatchMemoryEngine` Einzel-Chunk-Wertung (6 Events, gleiche `sessionGroupId`, keine Kollektivstrafe, Transfer-Cloze auf fehlerreichstem Chunk), `ConceptSorter` & `ConfidenceBetEvaluator` |

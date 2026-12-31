@@ -212,10 +212,10 @@ Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 
 Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 1.3 & 3.3) auf folgende Abnahmekriterien:
 1. `EventReplayEngine.replayChunk(events, paramSetMap, targetRetention)` dedupliziert Events über `eventId` (UUIDv7), sortiert strikt kanonisch nach `(timestampUtc ASC, deviceId ASC, eventId ASC)` und berechnet denselben `UserProgressState`, egal in welcher Reihenfolge Offline-Segmente zweier Geräte eintreffen.
-2. Deterministisches Client-Side Clock-Drift-Clamping beim Segment-Import (alle Werte in `int` Unix-Epoch-Sekunden): Liegt `rawTimestampUtc` > `syncAnchorUtc + 300` oder `<= prevDeviceTimestampUtc`, wird `timestampUtc = max(prevDeviceTimestampUtc + 1, min(rawTimestampUtc, syncAnchorUtc))` gesetzt (`rawTimestampUtc` bleibt erhalten).
+2. Einmalige Zeitstempel-Festlegung durch das schreibende Gerät (alle Werte in `int` Unix-Epoch-Sekunden): Beim Anlegen des Events gilt `timestampUtc = max(rawTimestampUtc, prevDeviceTimestampUtc + 1)` (erstes Event des Geräts: `timestampUtc = rawTimestampUtc`). Beim Segment-Import werden `timestampUtc` und `rawTimestampUtc` unverändert übernommen (kein Import-Anker, keine Begrenzung); vorhandene `eventId`s werden ignoriert.
 3. `EncryptedSegmentCodec` serialisiert/entschlüsselt Append-Only-Segmente (`_lernapp_sync/<device_id>_<seq>.enc`) mit AES-256-GCM (`package:cryptography`, Single-Writer pro Gerät, kein Backend-Server nötig).
 4. `MnemonicMerger` löst Konflikte auf `mnemonic_card_state` deterministisch via Last-Write-Wins `(updatedAtUtc, deviceId)` auf und sichert die unterlegene Fassung verlustfrei in `mnemonic_card_history`.
-5. `deterministic_replay_test.dart` testet historisches Replay vor 20 Tagen unabhängig von der Systemuhr (`UT-05`), Out-of-Order-Geräte-Merge, Zukunfts-Uhrzeit-Drift und Mnemonic-Historien-Erhalt.
+5. `deterministic_replay_test.dart` testet historisches Replay vor 20 Tagen unabhängig von der Systemuhr (`UT-05`), Out-of-Order-Geräte-Merge, vorgehende und zurückspringende Geräteuhr (identischer Zustand bei beliebigem Importzeitpunkt) und Mnemonic-Historien-Erhalt.
 
 Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dieses Schritts.
 ```
