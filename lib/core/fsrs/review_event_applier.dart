@@ -24,6 +24,18 @@ class ReviewEventApplier {
     required FsrsParameterSet paramSet,
     required double targetRetention,
   }) {
+    if (event.chunkId != state.chunkId) {
+      throw ArgumentError(
+        'Event chunkId (${event.chunkId}) does not match state chunkId '
+        '(${state.chunkId}).',
+      );
+    }
+    if (state.lifecycleState == LifecycleState.archived) {
+      throw StateError(
+        'Cannot apply ${event.phase} event to ARCHIVED chunk ${state.chunkId}.',
+      );
+    }
+
     final int ts = event.timestampUtc;
 
     switch (event.phase) {
@@ -34,11 +46,29 @@ class ReviewEventApplier {
           );
         }
         if (event.outcome == ReviewOutcome.passed) {
+          if (state.lifecycleState == LifecycleState.locked ||
+              state.lifecycleState == LifecycleState.leechPaused) {
+            throw StateError(
+              'Cannot start comprehension on ${state.lifecycleState} chunk '
+              '${state.chunkId}.',
+            );
+          }
+          final bool isColdStart =
+              state.lifecycleState == LifecycleState.introduced ||
+                  (state.lifecycleState == LifecycleState.inSrs &&
+                      state.learningStepIndex == 0 &&
+                      state.reps == 0);
+          if (isColdStart) {
+            return state.copyWith(
+              lifecycleState: LifecycleState.inSrs,
+              learningStepIndex: 0,
+              lastReviewUtc: ts,
+              nextReviewUtc: ts + learningStepSeconds,
+              lastEventId: event.eventId,
+              updatedAtUtc: ts,
+            );
+          }
           return state.copyWith(
-            lifecycleState: LifecycleState.inSrs,
-            learningStepIndex: 0,
-            lastReviewUtc: ts,
-            nextReviewUtc: ts + learningStepSeconds,
             lastEventId: event.eventId,
             updatedAtUtc: ts,
           );
@@ -49,6 +79,13 @@ class ReviewEventApplier {
         );
 
       case ReviewPhase.srsRecall:
+        if (state.lifecycleState != LifecycleState.inSrs &&
+            state.lifecycleState != LifecycleState.mastered) {
+          throw StateError(
+            'Cannot apply srs_recall to ${state.lifecycleState} chunk '
+            '${state.chunkId}.',
+          );
+        }
         final int? rating = event.fsrsRating;
         if (rating == null || rating < FsrsRating.again || rating > FsrsRating.easy) {
           throw ArgumentError.value(
@@ -71,7 +108,8 @@ class ReviewEventApplier {
             'leech_rehab phase requires fsrsRating == null.',
           );
         }
-        if (event.outcome == ReviewOutcome.passed) {
+        if (event.outcome == ReviewOutcome.passed &&
+            state.lifecycleState == LifecycleState.leechPaused) {
           return state.copyWith(
             lifecycleState: LifecycleState.inSrs,
             lapsesSinceLeech: 0,

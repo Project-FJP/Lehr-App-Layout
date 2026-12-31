@@ -571,4 +571,217 @@ void main() {
       expect(StudyNewsItem.fromMap(news.toMap()), news);
     });
   });
+
+  group('Audit guards: chunkId & lifecycleState transitions', () {
+    test('rejects events whose chunkId does not match state.chunkId', () {
+      final UserProgressState state = UserProgressState.initial(
+        chunkId: 'chunk_a',
+        paramSetId: defaultSet.paramSetId,
+        updatedAtUtc: t0,
+      );
+
+      expect(
+        () => applier.applyReviewEvent(
+          state: state,
+          event: makeEvent(
+            id: 'mismatch_evt',
+            chunkId: 'chunk_b',
+            phase: ReviewPhase.comprehension,
+            outcome: ReviewOutcome.passed,
+            timestampUtc: t0 + 10,
+          ),
+          paramSet: defaultSet,
+          targetRetention: 0.90,
+        ),
+        throwsA(isA<ArgumentError>()),
+      );
+    });
+
+    test('blocks resurrecting ARCHIVED cards or bypassing LOCKED/LEECH_PAUSED via invalid transitions', () {
+      final UserProgressState archived = UserProgressState.initial(
+        chunkId: 'chk_arch',
+        paramSetId: defaultSet.paramSetId,
+        lifecycleState: LifecycleState.archived,
+        updatedAtUtc: t0,
+      );
+      for (final ReviewEvent evt in <ReviewEvent>[
+        makeEvent(
+          id: 'arch_comp',
+          chunkId: 'chk_arch',
+          phase: ReviewPhase.comprehension,
+          outcome: ReviewOutcome.passed,
+          timestampUtc: t0 + 10,
+        ),
+        makeEvent(
+          id: 'arch_rehab',
+          chunkId: 'chk_arch',
+          phase: ReviewPhase.leechRehab,
+          outcome: ReviewOutcome.passed,
+          timestampUtc: t0 + 10,
+        ),
+        makeEvent(
+          id: 'arch_srs',
+          chunkId: 'chk_arch',
+          phase: ReviewPhase.srsRecall,
+          outcome: ReviewOutcome.passed,
+          fsrsRating: FsrsRating.good,
+          timestampUtc: t0 + 10,
+        ),
+        makeEvent(
+          id: 'arch_cal',
+          chunkId: 'chk_arch',
+          phase: ReviewPhase.calibration,
+          outcome: ReviewOutcome.passed,
+          timestampUtc: t0 + 10,
+        ),
+      ]) {
+        expect(
+          () => applier.applyReviewEvent(
+            state: archived,
+            event: evt,
+            paramSet: defaultSet,
+            targetRetention: 0.90,
+          ),
+          throwsA(isA<StateError>()),
+          reason: 'ARCHIVED must reject ${evt.phase}',
+        );
+      }
+
+      final UserProgressState locked = UserProgressState.initial(
+        chunkId: 'chk_lock',
+        paramSetId: defaultSet.paramSetId,
+        lifecycleState: LifecycleState.locked,
+        updatedAtUtc: t0,
+      );
+      expect(
+        () => applier.applyReviewEvent(
+          state: locked,
+          event: makeEvent(
+            id: 'lock_comp',
+            chunkId: 'chk_lock',
+            phase: ReviewPhase.comprehension,
+            outcome: ReviewOutcome.passed,
+            timestampUtc: t0 + 10,
+          ),
+          paramSet: defaultSet,
+          targetRetention: 0.90,
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect(
+        () => applier.applyReviewEvent(
+          state: locked,
+          event: makeEvent(
+            id: 'lock_srs',
+            chunkId: 'chk_lock',
+            phase: ReviewPhase.srsRecall,
+            outcome: ReviewOutcome.passed,
+            fsrsRating: FsrsRating.good,
+            timestampUtc: t0 + 10,
+          ),
+          paramSet: defaultSet,
+          targetRetention: 0.90,
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      final UserProgressState leechPaused = UserProgressState(
+        chunkId: 'chk_lp',
+        paramSetId: defaultSet.paramSetId,
+        lifecycleState: LifecycleState.leechPaused,
+        learningStepIndex: 0,
+        fsrsStability: 1.0,
+        fsrsDifficulty: 7.0,
+        reps: 3,
+        lapsesTotal: 4,
+        lapsesSinceLeech: 4,
+        lastReviewUtc: t0,
+        nextReviewUtc: null,
+        needsRecheck: false,
+        updatedAtUtc: t0,
+      );
+      expect(
+        () => applier.applyReviewEvent(
+          state: leechPaused,
+          event: makeEvent(
+            id: 'lp_srs',
+            chunkId: 'chk_lp',
+            phase: ReviewPhase.srsRecall,
+            outcome: ReviewOutcome.passed,
+            fsrsRating: FsrsRating.good,
+            timestampUtc: t0 + 600,
+          ),
+          paramSet: defaultSet,
+          targetRetention: 0.90,
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect(
+        () => applier.applyReviewEvent(
+          state: leechPaused,
+          event: makeEvent(
+            id: 'lp_comp',
+            chunkId: 'chk_lp',
+            phase: ReviewPhase.comprehension,
+            outcome: ReviewOutcome.passed,
+            timestampUtc: t0 + 600,
+          ),
+          paramSet: defaultSet,
+          targetRetention: 0.90,
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      // Established MASTERED / IN_SRS card must not have stability/learningStepIndex wiped by comprehension or optional leech_rehab
+      final UserProgressState mastered = UserProgressState(
+        chunkId: 'chk_mast',
+        paramSetId: defaultSet.paramSetId,
+        lifecycleState: LifecycleState.mastered,
+        learningStepIndex: 1,
+        fsrsStability: 42.0,
+        fsrsDifficulty: 3.5,
+        reps: 6,
+        lapsesTotal: 0,
+        lapsesSinceLeech: 0,
+        lastReviewUtc: t0,
+        nextReviewUtc: t0 + 86400 * 42,
+        needsRecheck: false,
+        updatedAtUtc: t0,
+      );
+      final UserProgressState afterExtraComp = applier.applyReviewEvent(
+        state: mastered,
+        event: makeEvent(
+          id: 'mast_comp',
+          chunkId: 'chk_mast',
+          phase: ReviewPhase.comprehension,
+          outcome: ReviewOutcome.passed,
+          timestampUtc: t0 + 100,
+        ),
+        paramSet: defaultSet,
+        targetRetention: 0.90,
+      );
+      expect(afterExtraComp.lifecycleState, LifecycleState.mastered);
+      expect(afterExtraComp.learningStepIndex, 1);
+      expect(afterExtraComp.fsrsStability, 42.0);
+      expect(afterExtraComp.nextReviewUtc, t0 + 86400 * 42);
+
+      final UserProgressState afterExtraStory = applier.applyReviewEvent(
+        state: mastered,
+        event: makeEvent(
+          id: 'mast_rehab',
+          chunkId: 'chk_mast',
+          phase: ReviewPhase.leechRehab,
+          outcome: ReviewOutcome.passed,
+          timestampUtc: t0 + 200,
+        ),
+        paramSet: defaultSet,
+        targetRetention: 0.90,
+      );
+      expect(afterExtraStory.lifecycleState, LifecycleState.mastered);
+      expect(afterExtraStory.learningStepIndex, 1);
+      expect(afterExtraStory.fsrsStability, 42.0);
+      expect(afterExtraStory.nextReviewUtc, t0 + 86400 * 42);
+    });
+  });
 }
+
