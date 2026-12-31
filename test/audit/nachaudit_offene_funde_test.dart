@@ -7,8 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lernapp/core/config/app_zones.dart';
 import 'package:lernapp/core/db/app_database.dart';
 import 'package:lernapp/core/db/content_upserter.dart';
+import 'package:lernapp/core/fsrs/fsrs_models.dart';
 import 'package:lernapp/core/security/backup_service.dart';
 import 'package:lernapp/core/security/keyring_store.dart';
+import 'package:lernapp/core/sync/event_replay_engine.dart';
 import 'package:path/path.dart' as p;
 
 /// Reproductions for the three open findings after the audit of commit e442b98.
@@ -91,42 +93,87 @@ void main() {
     File(path).writeAsBytesSync(bytes, flush: true);
   }
 
+  MicroChunkRecord chunk(String version, String status, int updatedAtUtc) =>
+      MicroChunkRecord(
+        chunkId: 'chk_1',
+        conceptId: 'con_1',
+        moduleId: 'mod_1',
+        title: 'el pato',
+        explanationMd: 'Die Ente',
+        contextMd: 'Kontext',
+        exampleConnectionsJson: '[]',
+        sensoryCuesJson: '[]',
+        contentVersion: version,
+        contentHash: 'a' * 64,
+        status: status,
+        updatedAtUtc: updatedAtUtc,
+      );
+
+  /// In-memory content database with domain, module, concept and parameter set.
+  AppDatabase openContentDb() {
+    final AppDatabase db = AppDatabase.open(
+      inMemory: true,
+      requireEncryption: false,
+      factory: const InMemoryDatabaseFactory(),
+    );
+    db.execute(
+      "INSERT INTO domains VALUES ('dom_1', 'Spanisch', 'Text', 'es', '1.0.0', $t0, $t0);",
+    );
+    db.execute("INSERT INTO modules VALUES ('mod_1', 'dom_1', 'M', 'Text', 0, $t0);");
+    db.execute(
+      "INSERT INTO concept_nodes VALUES ('con_1', 'mod_1', 'K', 'Text', 0, 'active', $t0);",
+    );
+    db.execute(
+      "INSERT INTO fsrs_parameter_sets VALUES ('fsrs6_default_v1', 'Default', '[]', 1, $t0);",
+    );
+    return db;
+  }
+
+  void insertProgress(AppDatabase db, UserProgressState state) {
+    final Map<String, Object?> row = state.toMap();
+    db.execute(
+      'INSERT INTO user_progress_state (${row.keys.join(', ')}) '
+      'VALUES (${List<String>.filled(row.length, '?').join(', ')});',
+      row.values.toList(),
+    );
+  }
+
+  UserProgressState readProgress(AppDatabase db) => UserProgressState.fromMap(
+        Map<String, Object?>.from(
+          db.select("SELECT * FROM user_progress_state WHERE chunk_id = 'chk_1';").single,
+        ),
+      );
+
+  ReviewEvent makeEvent(
+    int number, {
+    required String phase,
+    required String outcome,
+    required int ts,
+    int? rating,
+    String deviceId = 'dev_a',
+  }) {
+    return ReviewEvent(
+      eventId: '018f0000-0000-7000-8000-${number.toString().padLeft(12, '0')}',
+      chunkId: 'chk_1',
+      deviceId: deviceId,
+      phase: phase,
+      outcome: outcome,
+      fsrsRating: rating,
+      paramSetId: FsrsParameterSet.defaultV1.paramSetId,
+      rawTimestampUtc: ts,
+      timestampUtc: ts,
+    );
+  }
+
+  const EventReplayEngine engine = EventReplayEngine();
+  final Map<String, FsrsParameterSet> paramSets = <String, FsrsParameterSet>{
+    FsrsParameterSet.defaultV1.paramSetId: FsrsParameterSet.defaultV1,
+  };
+
   group('SPEC Teil 1.3 Umweg ueber draft', () {
     late AppDatabase db;
 
-    MicroChunkRecord chunk(String version, String status, int updatedAtUtc) =>
-        MicroChunkRecord(
-          chunkId: 'chk_1',
-          conceptId: 'con_1',
-          moduleId: 'mod_1',
-          title: 'el pato',
-          explanationMd: 'Die Ente',
-          contextMd: 'Kontext',
-          exampleConnectionsJson: '[]',
-          sensoryCuesJson: '[]',
-          contentVersion: version,
-          contentHash: 'a' * 64,
-          status: status,
-          updatedAtUtc: updatedAtUtc,
-        );
-
-    setUp(() {
-      db = AppDatabase.open(
-        inMemory: true,
-        requireEncryption: false,
-        factory: const InMemoryDatabaseFactory(),
-      );
-      db.execute(
-        "INSERT INTO domains VALUES ('dom_1', 'Spanisch', 'Text', 'es', '1.0.0', $t0, $t0);",
-      );
-      db.execute("INSERT INTO modules VALUES ('mod_1', 'dom_1', 'M', 'Text', 0, $t0);");
-      db.execute(
-        "INSERT INTO concept_nodes VALUES ('con_1', 'mod_1', 'K', 'Text', 0, 'active', $t0);",
-      );
-      db.execute(
-        "INSERT INTO fsrs_parameter_sets VALUES ('fsrs6_default_v1', 'Default', '[]', 1, $t0);",
-      );
-    });
+    setUp(() => db = openContentDb());
     tearDown(() => db.close());
 
     test('active -> draft leaves the progress row completely unchanged', () {
@@ -397,6 +444,160 @@ void main() {
         throwsA(isA<BackupVerificationException>()),
       );
       expect(File(out).existsSync(), isFalse);
+    });
+  });
+
+  group('Fund 3 content updates never move updated_at_utc backwards', () {
+    late AppDatabase db;
+    late ContentUpserter upserter;
+    const int storedUpdatedAt = t0 + 10 * day;
+    const int olderContentTs = t0 + 5 * day;
+
+    UserProgressState storedProgress(String lifecycleState) => UserProgressState(
+          chunkId: 'chk_1',
+          paramSetId: FsrsParameterSet.defaultV1.paramSetId,
+          lifecycleState: lifecycleState,
+          learningStepIndex: 1,
+          fsrsStability: 14.25,
+          fsrsDifficulty: 4.1,
+          reps: 6,
+          lapsesTotal: 1,
+          lapsesSinceLeech: 0,
+          lastReviewUtc: storedUpdatedAt,
+          nextReviewUtc: storedUpdatedAt + 14 * day,
+          needsRecheck: false,
+          lastEventId: 'evt_9',
+          updatedAtUtc: storedUpdatedAt,
+        );
+
+    setUp(() {
+      db = openContentDb();
+      upserter = ContentUpserter(db);
+    });
+    tearDown(() => db.close());
+
+    test('Fund 3 MAJOR update with an older timestamp keeps updated_at_utc', () {
+      upserter.upsertChunk(chunk('1.0.0', 'active', t0));
+      insertProgress(db, storedProgress(LifecycleState.inSrs));
+
+      expect(
+        upserter.upsertChunk(chunk('2.0.0', 'active', olderContentTs)),
+        ContentUpsertOutcome.updatedMajorRecheck,
+      );
+
+      final UserProgressState after = readProgress(db);
+      expect(after.needsRecheck, isTrue);
+      expect(after.updatedAtUtc, storedUpdatedAt);
+    });
+
+    test('Fund 3 direct archived delivery with an older timestamp keeps updated_at_utc', () {
+      upserter.upsertChunk(chunk('1.0.0', 'active', t0));
+      insertProgress(db, storedProgress(LifecycleState.inSrs));
+
+      upserter.upsertChunk(chunk('1.0.1', 'archived', olderContentTs));
+
+      final UserProgressState after = readProgress(db);
+      expect(after.lifecycleState, LifecycleState.archived);
+      expect(after.updatedAtUtc, storedUpdatedAt);
+    });
+
+    test('Fund 3 reactivation with an older timestamp keeps updated_at_utc', () {
+      upserter.upsertChunk(chunk('1.0.0', 'archived', t0));
+      insertProgress(db, storedProgress(LifecycleState.archived));
+
+      upserter.upsertChunk(chunk('1.0.1', 'active', olderContentTs));
+
+      final UserProgressState after = readProgress(db);
+      expect(after.lifecycleState, LifecycleState.inSrs);
+      expect(after.updatedAtUtc, storedUpdatedAt);
+    });
+
+    test('Fund 3 chunk missing from the snapshot with an older timestamp keeps updated_at_utc', () {
+      upserter.upsertChunk(chunk('1.0.0', 'active', t0));
+      insertProgress(db, storedProgress(LifecycleState.inSrs));
+
+      final ContentUpsertReport report = upserter.syncModuleSnapshot(
+        moduleId: 'mod_1',
+        incomingChunks: const <MicroChunkRecord>[],
+        updatedAtUtc: olderContentTs,
+      );
+
+      expect(report.archivedChunkIds, <String>['chk_1']);
+      final UserProgressState after = readProgress(db);
+      expect(after.lifecycleState, LifecycleState.archived);
+      expect(after.updatedAtUtc, storedUpdatedAt);
+    });
+
+    // Counter-check, already true on e442b98: a newer content timestamp still wins.
+    test('Fund 3 MAJOR update with a newer timestamp advances updated_at_utc', () {
+      upserter.upsertChunk(chunk('1.0.0', 'active', t0));
+      insertProgress(db, storedProgress(LifecycleState.inSrs));
+
+      upserter.upsertChunk(chunk('2.0.0', 'active', storedUpdatedAt + day));
+
+      expect(readProgress(db).updatedAtUtc, storedUpdatedAt + day);
+    });
+
+    test('Fund 3 a late leech_rehab after a MAJOR update is refused by incremental replay', () {
+      final List<ReviewEvent> events = <ReviewEvent>[
+        makeEvent(1, phase: ReviewPhase.comprehension, outcome: ReviewOutcome.passed, ts: t0),
+        makeEvent(
+          2,
+          phase: ReviewPhase.srsRecall,
+          outcome: ReviewOutcome.passed,
+          ts: t0 + 600,
+          rating: FsrsRating.good,
+        ),
+        for (int k = 1; k <= 4; k++)
+          makeEvent(
+            2 + k,
+            phase: ReviewPhase.srsRecall,
+            outcome: ReviewOutcome.failed,
+            ts: t0 + k * day,
+            rating: FsrsRating.again,
+          ),
+        makeEvent(
+          7,
+          phase: ReviewPhase.srsRecall,
+          outcome: ReviewOutcome.passed,
+          ts: t0 + 10 * day,
+          rating: FsrsRating.good,
+        ),
+      ];
+      final ReviewEvent lateRehab = makeEvent(
+        8,
+        phase: ReviewPhase.leechRehab,
+        outcome: ReviewOutcome.passed,
+        ts: t0 + 7 * day,
+      );
+
+      final UserProgressState replayed =
+          engine.replayChunk(events, paramSets, 0.90);
+      expect(replayed.lifecycleState, LifecycleState.leechPaused);
+      expect(replayed.updatedAtUtc, t0 + 10 * day);
+
+      upserter.upsertChunk(chunk('1.0.0', 'active', t0));
+      insertProgress(db, replayed);
+      upserter.upsertChunk(chunk('2.0.0', 'active', t0 + 5 * day));
+      final UserProgressState stored = readProgress(db);
+
+      final UserProgressState full = engine.replayChunk(
+        <ReviewEvent>[...events, lateRehab],
+        paramSets,
+        0.90,
+      );
+      expect(full.learningStepIndex, 1);
+      expect(full.reps, 2);
+
+      expect(
+        () => engine.replayChunk(
+          <ReviewEvent>[lateRehab],
+          paramSets,
+          0.90,
+          initialState: stored,
+        ),
+        throwsArgumentError,
+      );
     });
   });
 }
