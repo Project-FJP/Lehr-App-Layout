@@ -7,6 +7,7 @@ import {
 } from "@/lib/evaluator";
 import {
   applyReviewEvent,
+  fixDeviceEventTimestamps,
   type ReviewEvent,
   type UserProgressState,
 } from "@/lib/fsrs6";
@@ -195,7 +196,8 @@ export function LernAppShell() {
   const handleRecordEvents = (newEvents: ReviewEvent[]) => {
     setState((prev) => {
       const nextProgress = { ...prev.progressMap };
-      for (const ev of newEvents) {
+      const fixedEvents = fixDeviceEventTimestamps(prev.events, newEvents);
+      for (const ev of fixedEvents) {
         const current = nextProgress[ev.chunkId];
         if (current) {
           nextProgress[ev.chunkId] = applyReviewEvent(
@@ -208,7 +210,7 @@ export function LernAppShell() {
       return {
         ...prev,
         progressMap: nextProgress,
-        events: [...prev.events, ...newEvents],
+        events: [...prev.events, ...fixedEvents],
       };
     });
   };

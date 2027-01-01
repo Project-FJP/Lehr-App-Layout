@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   applyReviewEvent,
-  clampDriftTimestamp,
+  fixDeviceEventTimestamps,
   FSRS6_DEFAULT_WEIGHTS,
   replayChunkEvents,
+  resolveDeviceEventTimestamp,
   retrievability,
   type ReviewEvent,
   type UserProgressState,
@@ -185,10 +186,12 @@ test("UT-04 & UT-05: Leech rehab never loops on Good & elaborationTimeMs never a
   assert.equal(goodFast.fsrsDifficulty, goodSlow.fsrsDifficulty);
 });
 
-test("UT-05b: Out-of-order replay & clock-drift clamping are deterministic", () => {
+test("UT-05b: Out-of-order replay is deterministic & writing device fixes timestamps once", () => {
   const anchor = 1_750_000_000;
-  assert.equal(clampDriftTimestamp(anchor + 500, anchor, anchor - 20), anchor);
-  assert.equal(clampDriftTimestamp(anchor - 50, anchor, anchor - 20), anchor - 19);
+  assert.equal(resolveDeviceEventTimestamp(anchor + 500, null), anchor + 500);
+  assert.equal(resolveDeviceEventTimestamp(anchor + 500, anchor), anchor + 500);
+  assert.equal(resolveDeviceEventTimestamp(anchor, anchor), anchor + 1);
+  assert.equal(resolveDeviceEventTimestamp(anchor - 50, anchor - 20), anchor - 19);
 
   const e1: ReviewEvent = {
     eventId: "01_a",
@@ -218,6 +221,36 @@ test("UT-05b: Out-of-order replay & clock-drift clamping are deterministic", () 
   const forward = replayChunkEvents(makeBaseState(), [e1, e2, e1]);
   const reversed = replayChunkEvents(makeBaseState(), [e2, e1]);
   assert.deepEqual(forward, reversed);
+
+  // Same-second batch on one device, then a clock rollback on another chunk
+  const draft = (eventId: string, chunkId: string, raw: number): ReviewEvent => ({
+    ...e2,
+    eventId,
+    chunkId,
+    deviceId: "devA",
+    rawTimestampUtc: raw,
+    timestampUtc: raw,
+  });
+  const batch = fixDeviceEventTimestamps(
+    [],
+    [draft("b1", "c1", anchor), draft("b2", "c2", anchor)]
+  );
+  const rollback = fixDeviceEventTimestamps(batch, [draft("b3", "c3", anchor - 100)]);
+  assert.deepEqual(
+    [...batch, ...rollback].map((e) => e.timestampUtc),
+    [anchor, anchor + 1, anchor + 2]
+  );
+  assert.deepEqual(
+    [...batch, ...rollback].map((e) => e.rawTimestampUtc),
+    [anchor, anchor, anchor - 100]
+  );
+
+  // Another device's timestamps never influence this device
+  const [otherDevice] = fixDeviceEventTimestamps(
+    [{ ...e2, timestampUtc: anchor + 9_999 }],
+    [draft("b4", "c1", anchor)]
+  );
+  assert.equal(otherDevice.timestampUtc, anchor);
 });
 
 test("IT-02: Minimal pairs fail strictly & ConnectionSmith 20s/3-char lock works", () => {

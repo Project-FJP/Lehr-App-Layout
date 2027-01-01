@@ -151,26 +151,43 @@ export function updateStability(
   return Math.max(0.01, stability * growth);
 }
 
-export function clampDriftTimestamp(
+/**
+ * Fixes timestampUtc once on the writing device (SPEC_V4.md, Serverless
+ * Event-Sourcing Sync). prevDeviceTimestampUtc is the largest timestampUtc this
+ * device has assigned across all chunks, or null for its first event.
+ */
+export function resolveDeviceEventTimestamp(
   rawTimestampUtc: number,
-  syncAnchorUtc: number,
   prevDeviceTimestampUtc: number | null
 ): number {
-  if (prevDeviceTimestampUtc === null) {
-    return rawTimestampUtc > syncAnchorUtc + 300
-      ? syncAnchorUtc
-      : rawTimestampUtc;
+  return prevDeviceTimestampUtc === null
+    ? rawTimestampUtc
+    : Math.max(rawTimestampUtc, prevDeviceTimestampUtc + 1);
+}
+
+/**
+ * Assigns timestampUtc to newly created events before they are applied or
+ * stored. Only for events written on this device, never for imported ones.
+ */
+export function fixDeviceEventTimestamps(
+  storedEvents: readonly ReviewEvent[],
+  newEvents: readonly ReviewEvent[]
+): ReviewEvent[] {
+  const latestByDevice = new Map<string, number>();
+  for (const ev of storedEvents) {
+    const latest = latestByDevice.get(ev.deviceId);
+    if (latest === undefined || ev.timestampUtc > latest) {
+      latestByDevice.set(ev.deviceId, ev.timestampUtc);
+    }
   }
-  if (
-    rawTimestampUtc > syncAnchorUtc + 300 ||
-    rawTimestampUtc <= prevDeviceTimestampUtc
-  ) {
-    return Math.max(
-      prevDeviceTimestampUtc + 1,
-      Math.min(rawTimestampUtc, syncAnchorUtc)
+  return newEvents.map((ev) => {
+    const timestampUtc = resolveDeviceEventTimestamp(
+      ev.rawTimestampUtc,
+      latestByDevice.get(ev.deviceId) ?? null
     );
-  }
-  return rawTimestampUtc;
+    latestByDevice.set(ev.deviceId, timestampUtc);
+    return { ...ev, timestampUtc };
+  });
 }
 
 /**
