@@ -1,11 +1,11 @@
 # Stand und Reihenfolge
 
-Stand: 31.12.2026, Basis `e442b98`.
+Stand: 01.01.2027, Basis `d5ad73e`.
 
 | Paket | Stand | Voraussetzung |
 |---|---|---|
 | Schritte 01–05 | fertig | |
-| [Drei offene Funde](auftraege/drei_offene_funde.md) | offen | keine |
+| [Drei offene Funde](auftraege/drei_offene_funde.md) | fertig | keine |
 | Schritt 06 | Code und Test liegen bereit, Abnahme offen | keine |
 | Schritte 07–09 | offen | 06 |
 | Schritt 09b (Datenzugriff) | offen | 09 |
