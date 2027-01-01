@@ -1,6 +1,6 @@
 # SPEC_V4.md — Verbindliche Gesamt-Spezifikation für `lernapp`
 
-> **Status:** Verbindliche alleinige Quelle der Wahrheit (Single Source of Truth) für alle 16 Schritte in `prompts/ABNAHME_SERIE_16_SCHRITTE.md`  
+> **Status:** Verbindliche alleinige Quelle der Wahrheit (Single Source of Truth) für alle 16 Schritte und den Zwischenschritt `09b` in `prompts/ABNAHME_SERIE_16_SCHRITTE.md`  
 > **Repository:** `https://github.com/Project-FJP/Lehr-App-Layout`  
 > **Ziel-Stack:** Flutter 3.50+ / Dart 3.14+ (Material Design 3), natives SQLCipher (`sqlite3` 3.x mit Build-Hook `source: sqlcipher4`), Offline-First  
 > **Stand:** 30. Dezember 2026
@@ -13,14 +13,15 @@
 
 `lernapp` ist eine wissenschaftlich fundierte, vollständig offline-fähige Lern-App für langfristiges Verstehen und Behalten nach kognitionspsychologischen Prinzipien (FSRS-6, Retrieval Practice, Dual Coding, Generation Effect, Enactment Effect und Metakognition).
 
-Verbindliche technische Verträge (gelten für alle 71 Zieldateien der Schritte `01/16`–`16/16`):
+Verbindliche technische Verträge (gelten für alle 75 Zieldateien der Schritte `01/16`–`16/16` inkl. `09b/16`):
 
 1. **Paketname & Imports:**
    - `pubspec.yaml` deklariert exakt `name: lernapp`.
    - Alle internen Dart-Imports nutzen ausschließlich `package:lernapp/...`.
    - Einzige Ausnahme: Tests dürfen das CLI-Tool `tool/content_linter.dart` über den relativen Pfad `../../tool/content_linter.dart` importieren.
 2. **Zulässige Abhängigkeiten (Minimal-Prinzip, kein Bloat):**
-   - `flutter` (SDK, Material Design 3)
+   - `flutter` (SDK)
+   - `material_ui` (`^1.14.0`, offizielles Material-Design-3-Paket des Flutter-Teams; ersetzt das seit Flutter 3.50 veraltete `package:flutter/material.dart`. UI-Code importiert ausschließlich `package:material_ui/material_ui.dart`; `package:flutter/material.dart` ist **verboten**, da jeder Import eine Analyzer-Meldung erzeugt)
    - `sqlite3` (`^3.9.5`, Dart FFI; liefert die SQLCipher-Laufzeit für App & Headless-Tests über den Build-Hook, dafür in `pubspec.yaml` auf oberster Ebene zwingend:)
      ```yaml
      hooks:
@@ -360,6 +361,12 @@ CREATE INDEX IF NOT EXISTS idx_study_news_category_evidence
   - Erkennt **Zyklen beliebiger Tiefe** (`A -> B -> C -> A`),
   - Erkennt **fehlende Zielknoten** (`prerequisite_concept_id` existiert nicht in `concept_nodes`).
 - **Freischaltregel:** Ein `ConceptNode` wechselt erst dann von `LOCKED` auf `INTRODUCED`, wenn **alle** seine direkten Prerequisites im Zustand `IN_SRS` oder `MASTERED` sind (Knoten ohne Prerequisites starten direkt in `INTRODUCED`).
+- **Zustand eines `ConceptNode`** (wird nicht gespeichert, sondern aus `user_progress_state` seiner Chunks mit `micro_chunks.status = 'active'` abgeleitet; ein Chunk ohne Zeile zählt als `LOCKED`):
+  1. alle Chunks `MASTERED` → `MASTERED`,
+  2. sonst alle Chunks in `{IN_SRS, MASTERED, LEECH_PAUSED}` → `IN_SRS` (eine pausierte Leech-Karte wurde bereits gelernt und blockiert Folgekonzepte nicht),
+  3. sonst mindestens ein Chunk nicht `LOCKED` → `INTRODUCED`,
+  4. sonst, auch ohne aktive Chunks → `LOCKED`.
+- Beim Freischalten eines `ConceptNode` erhalten seine aktiven Chunks ohne Zeile oder im Zustand `LOCKED` den Zustand `INTRODUCED`. Bereits freigeschaltete Chunks werden nie wieder gesperrt.
 
 ### Teil 2.2 — Personalisierung (`UserKnowledgeProfile`)
 
@@ -467,7 +474,7 @@ Rechnet strikt in **Sekunden** über `budgetSeconds = budgetMinutes * 60` (`120 
 #### Verbindliche Planungsreihenfolge
 1. **Tägliches Brain Warm-Up:** `30 s` (einmal pro Tag, wenn noch nicht absolviert und vom Nutzer nicht übersprungen).
 2. **Fällige `10 Min`-Learning-Steps** (`lifecycleState == 'IN_SRS' && learningStepIndex == 0 && nextReviewUtc <= nowUtc`).
-3. **Fällige SRS-Karten** (`lifecycleState == 'IN_SRS' && learningStepIndex >= 1 && nextReviewUtc <= nowUtc`):
+3. **Fällige SRS-Karten** (`lifecycleState` in `{'IN_SRS', 'MASTERED'}`, `learningStepIndex >= 1` und `nextReviewUtc <= nowUtc`). Gemeisterte Karten werden bei Fälligkeit wie jede andere SRS-Karte abgefragt und zählen auch zum Backlog:
    - Falls mindestens **6 kompatible fällige Chunks** desselben Moduls mit `memory_pairs` vorliegen und mindestens `105 s` Budget verbleiben, werden 6 davon automatisch zu **1 `deep_match_memory`** (`105 s`) gebündelt.
    - Übrige fällige SRS-Karten werden einzeln nach ihren `estimatedSeconds` eingeplant.
 4. **Maximal 1 `LEECH_PAUSED`-Rehab** (`65 s`), falls Budget reicht.
@@ -936,9 +943,9 @@ Die Sektion *„Wissenschaftliche Grundlagen, Erfinder & Quellen“* in `README.
 15. **Johannes Engelkamp & Ronald L. Cohen (1980er–1990er):** *Enactment Effect (Subject-Performed Tasks)* — Motorische Ausführung verbessert die Gedächtnisspur (`sensoryMode: active`).
 16. **Lawrence W. Barsalou (1999/2008):** *Grounded Cognition / Perceptual Symbol Systems* — Multimodale und mental simulierte Verankerung über Sinneskanäle (`sensoryMode: commute`).
 17. **Flaminia Ronca et al. (2026):** *BDNF relates to prefrontal cortex activity in the context of physical exercise*, *Brain Research*, Vol. 1881, 150253, DOI: `10.1016/j.brainres.2026.150253` — **`evidence_level: 'human_rct'`**, `peer_reviewed: 1`. Wissenschaftliche Anti-Neuromythen-Einordnung: 12-wöchiges Ausdauertraining verstärkte akute BDNF-Anstiege und modulierte die präfrontale Aktivität bei **Aufmerksamkeits- und Inhibitionsaufgaben** — es handelte sich explizit **nicht** um einen direkten Langzeit-Gedächtnistest.
-18. **Y. Wen et al. (2026):** *Exercise improves sleep deprivation-induced cognitive impairment by upregulating brain-derived neurotrophic factor and restoring hippocampal synaptic plasticity*, *Sleep Medicine*, Vol. 138 — **`evidence_level: 'animal_preclinical'`**, `peer_reviewed: 1`. Wissenschaftliche Anti-Neuromythen-Einordnung: Präklinisches **Tiermodell (Nagetiere)** zur Rolle von Schlafmangel, Bewegung, BDNF und hippokampaler synaptischer Plastizität — Ergebnisse sind mechanistisch wertvoll, dürfen aber nicht als direkte klinische Human-Evidenz dargestellt werden.
+18. **Y. Wen et al. (2026):** *Short-Term Exercise Ameliorates Cognitive Deficits and Upregulates the Hippocampal BDNF Pathway in Rats with Chronic Sleep Deprivation*, *Brain, Behavior, & Immunity – Health*, 101237, DOI: `10.1016/j.bbih.2026.101237` — **`evidence_level: 'animal_preclinical'`**, `peer_reviewed: 1`. Wissenschaftliche Anti-Neuromythen-Einordnung: Präklinisches **Tiermodell (18 männliche Ratten)** zur Rolle von chronischem Schlafmangel, kurzfristigem Laufbandtraining und dem hippokampalen BDNF-Signalweg — Ergebnisse sind mechanistisch wertvoll, dürfen aber nicht als direkte klinische Human-Evidenz dargestellt werden.
 
-### Teil 7.2 — Verbindliche Abnahme-Test-Matrix (`UT-01`–`UT-05` & `IT-01`–`IT-04`)
+### Teil 7.2 — Verbindliche Abnahme-Test-Matrix (`UT-01`–`UT-05` & `IT-01`–`IT-05`)
 
 | Test-ID | Schritt | Testdatei | Verifiziertes Kernverhalten |
 |---|---|---|---|
@@ -951,4 +958,5 @@ Die Sektion *„Wissenschaftliche Grundlagen, Erfinder & Quellen“* in `README.
 | `UT-02` | 06/16 | `test/core/session/session_backlog_budget_test.dart` | DAG-Zyklen-Ablehnung, echtes Sekunden-Budget (`120s`/`300s`/`600s`), `0` neue Chunks bei Backlog `> 2 * budgetSeconds`, zweistufige Retentions-Sortierung & Interleaving |
 | `IT-02` | 07/16 | `test/core/games/minimal_pairs_and_smith_test.dart` | Minimalpaar-Vorrang (`"el plato"` und `"la pata"` gegen `"el pato"` → `Again (1)` mit `whyWrongMd`) + 20s-/3-Zeichen-Denkzeit-Sperre |
 | `UT-03` | 08/16 | `test/core/games/deep_match_memory_scoring_test.dart` | `DeepMatchMemoryEngine` Einzel-Chunk-Wertung (6 Events, gleiche `sessionGroupId`, keine Kollektivstrafe, Transfer-Cloze auf fehlerreichstem Chunk), `ConceptSorter` & `ConfidenceBetEvaluator` |
+| `IT-05` | 09b/16 | `test/core/db/repositories_test.dart` | Inhaltsimport ohne Datenverlust und wiederholbar, Event + Lernstand atomar in einer Transaktion, `fsrs6_default_v1` vorhanden, Konzept-Freischaltung nach Teil 2.1, Kandidaten für `SessionQueueBuilder` |
 | `IT-04` | 12/16 | `test/ui/zone_b_focus_and_smith_lock_test.dart` | Absolute kognitive Ruhe in Zone B (weder `NavigationBar`/`NavigationRail` noch News-Banner) + 20s-/3-Zeichen-Sperre im Widget-Test |

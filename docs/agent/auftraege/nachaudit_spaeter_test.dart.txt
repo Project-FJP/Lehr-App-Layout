@@ -1,0 +1,649 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lernapp/core/config/app_zones.dart';
+import 'package:lernapp/core/db/app_database.dart';
+import 'package:lernapp/core/fsrs/fsrs_models.dart';
+import 'package:lernapp/core/fsrs/review_event_applier.dart';
+import 'package:lernapp/core/security/backup_service.dart';
+import 'package:lernapp/core/security/keyring_store.dart';
+import 'package:lernapp/core/security/wipe_service.dart';
+import 'package:lernapp/core/sync/encrypted_segment_codec.dart';
+import 'package:lernapp/core/sync/mnemonic_merger.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqlite3/common.dart';
+
+/// Reproductions for MITTEL-4..7 and NIEDRIG (audit of commit 20cb814).
+///
+/// Every test describes the required behavior. All of them fail on 20cb814 except
+/// four that already pass: the group "MITTEL-4 coverage" closes a test gap, and
+/// "crash before the first keyring write" guards against moving the keyring
+/// write behind the file swap without further protection.
+void main() {
+  const int t0 = 1700000000;
+  const String oldKey = 'old-key';
+  const String newKey = 'new-key';
+  const String backupPassphrase = 'backup-passphrase';
+
+  late Directory root;
+  final BackupService backupService = BackupService(
+    kdfConfig: Argon2idConfig.fastForTests,
+    nowUtcSeconds: () => t0,
+  );
+
+  setUp(() => root = Directory.systemTemp.createTempSync('lernapp_nachaudit_'));
+  tearDown(() => root.deleteSync(recursive: true));
+
+  AppZones makeZones(String name, {bool portable = false}) {
+    final String zone2 = p.join(root.path, name, 'cache');
+    final String zone3 = p.join(root.path, name, 'userdata');
+    Directory(zone2).createSync(recursive: true);
+    Directory(zone3).createSync(recursive: true);
+    return AppZones(
+      zone1AppDir: p.join(root.path, name, 'bin'),
+      zone2CacheDir: zone2,
+      zone3UserDataDir: zone3,
+      databasePath: p.join(zone3, 'lernapp.db'),
+      backupsDir: p.join(zone3, 'backups'),
+      isPortable: portable,
+      requiresPassphraseUnlock: portable,
+    );
+  }
+
+  void createDatabase(AppZones zones, String key, String marker) {
+    final AppDatabase db =
+        AppDatabase.open(path: zones.databasePath, encryptionKey: key);
+    try {
+      db.execute(
+        '''
+        INSERT INTO domains (domain_id, title, description, language_code, version, created_at_utc, updated_at_utc)
+        VALUES (?, 'Titel', 'Text', 'es', '1.0.0', ?, ?);
+        ''',
+        <Object?>[marker, t0, t0],
+      );
+    } finally {
+      db.close();
+    }
+  }
+
+  /// Returns the stored marker, or `null` if [key] cannot open the database.
+  String? readMarker(AppZones zones, String? key) {
+    if (key == null || !File(zones.databasePath).existsSync()) return null;
+    try {
+      final AppDatabase db =
+          AppDatabase.open(path: zones.databasePath, encryptionKey: key);
+      try {
+        return db.select('SELECT domain_id FROM domains;').single['domain_id']
+            as String?;
+      } finally {
+        db.close();
+      }
+    } on DatabaseSecurityException {
+      return null;
+    }
+  }
+
+  Uint8List encryptedDatabaseBytes(String name, String key, String marker) {
+    final AppZones zones = makeZones(name);
+    createDatabase(zones, key, marker);
+    return File(zones.databasePath).readAsBytesSync();
+  }
+
+  List<int> canonicalJson(Map<String, Object?> map) {
+    final List<String> keys = map.keys.toList()..sort();
+    return utf8.encode(
+      jsonEncode(<String, Object?>{for (final String k in keys) k: map[k]}),
+    );
+  }
+
+  Future<String> sha256Hex(List<int> bytes) async {
+    final Hash hash = await Sha256().hash(bytes);
+    return hash.bytes
+        .map((int b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
+
+  /// Builds an authentic archive (format 1) without [BackupService.exportBackup],
+  /// so these tests stay valid once the export verifies its own input.
+  Future<String> writeArchive({
+    required String name,
+    required Uint8List dbBytes,
+    required String? databaseKey,
+  }) async {
+    final bool passphraseUnlock = databaseKey == null;
+    final List<int> salt = List<int>.generate(16, (int i) => i);
+    final List<int> nonce = List<int>.generate(12, (int i) => i);
+    final Map<String, Object?> aad = <String, Object?>{
+      'format_version': 1,
+      'created_at_utc': t0,
+      'kdf': 'argon2id',
+      'kdf_memory_kib': 1024,
+      'kdf_iterations': 1,
+      'kdf_parallelism': 1,
+      'cipher': 'aes-256-gcm',
+      'requires_passphrase_unlock': passphraseUnlock,
+      'salt_b64': base64Encode(salt),
+      'nonce_b64': base64Encode(nonce),
+    };
+    final SecretKey key = await Argon2id(
+      memory: 1024,
+      iterations: 1,
+      parallelism: 1,
+      hashLength: 32,
+    ).deriveKeyFromPassword(password: backupPassphrase, nonce: salt);
+    final SecretBox box = await AesGcm.with256bits().encrypt(
+      utf8.encode(
+        jsonEncode(<String, Object?>{
+          'db_bytes_b64': base64Encode(dbBytes),
+          'database_key': databaseKey,
+          'requires_passphrase_unlock': passphraseUnlock,
+        }),
+      ),
+      secretKey: key,
+      nonce: nonce,
+      aad: canonicalJson(aad),
+    );
+    final Map<String, Object?> manifest = <String, Object?>{
+      ...aad,
+      'mac_b64': base64Encode(box.mac.bytes),
+      'payload_sha256': await sha256Hex(box.cipherText),
+    };
+    manifest['manifest_sha256'] = await sha256Hex(canonicalJson(manifest));
+    final String path = p.join(root.path, '$name.lernbackup');
+    File(path).writeAsStringSync(
+      jsonEncode(<String, Object?>{
+        'manifest': manifest,
+        'ciphertext_b64': base64Encode(box.cipherText),
+      }),
+    );
+    return path;
+  }
+
+  group('MITTEL-4 portable restore', () {
+    test('MITTEL-4 a damaged database never replaces a working one', () async {
+      final AppZones usb = makeZones('usb', portable: true);
+      createDatabase(usb, oldKey, 'good_data');
+      final Uint8List damaged = Uint8List.sublistView(
+        encryptedDatabaseBytes('source', newKey, 'lost_data'),
+        0,
+        5000,
+      );
+
+      await expectLater(
+        backupService.restoreBackup(
+          backupPath: await writeArchive(
+            name: 'damaged',
+            dbBytes: damaged,
+            databaseKey: null,
+          ),
+          passphrase: backupPassphrase,
+          zones: usb,
+          keyringStore: InMemoryKeyringStore(),
+        ),
+        throwsA(isA<BackupVerificationException>()),
+      );
+      expect(readMarker(usb, oldKey), 'good_data');
+    });
+  });
+
+  group('MITTEL-4 coverage', () {
+    test('MITTEL-4 coverage: portable target opens with the passphrase and stores no key', () async {
+      final AppZones usb = makeZones('usb', portable: true);
+      final InMemoryKeyringStore keyring = InMemoryKeyringStore();
+      await backupService.restoreBackup(
+        backupPath: await writeArchive(
+          name: 'portable',
+          dbBytes: encryptedDatabaseBytes('source', newKey, 'usb_data'),
+          databaseKey: null,
+        ),
+        passphrase: backupPassphrase,
+        zones: usb,
+        keyringStore: keyring,
+        databasePassphrase: newKey,
+      );
+      expect(readMarker(usb, newKey), 'usb_data');
+      expect(keyring.isEmpty, isTrue);
+    });
+
+    test('MITTEL-4 coverage: standard target stores the passphrase as database key', () async {
+      final AppZones target = makeZones('target');
+      final InMemoryKeyringStore keyring = InMemoryKeyringStore();
+      await backupService.restoreBackup(
+        backupPath: await writeArchive(
+          name: 'portable',
+          dbBytes: encryptedDatabaseBytes('source', newKey, 'usb_data'),
+          databaseKey: null,
+        ),
+        passphrase: backupPassphrase,
+        zones: target,
+        keyringStore: keyring,
+        databasePassphrase: newKey,
+      );
+      expect(
+        readMarker(target, await keyring.read(KeyringKeys.databaseKey)),
+        'usb_data',
+      );
+    });
+
+    test('MITTEL-4 coverage: wrong database passphrase and plaintext databases are rejected', () async {
+      final AppZones usb = makeZones('usb', portable: true);
+      createDatabase(usb, oldKey, 'good_data');
+      final String validArchive = await writeArchive(
+        name: 'valid',
+        dbBytes: encryptedDatabaseBytes('source', newKey, 'usb_data'),
+        databaseKey: null,
+      );
+      final String plaintextArchive = await writeArchive(
+        name: 'plaintext',
+        dbBytes: utf8.encode('SQLite format 3\u0000${'x' * 4096}'),
+        databaseKey: null,
+      );
+
+      for (final (String path, String? databasePassphrase)
+          in <(String, String?)>[
+        (validArchive, 'wrong-passphrase'),
+        (plaintextArchive, null),
+      ]) {
+        await expectLater(
+          backupService.restoreBackup(
+            backupPath: path,
+            passphrase: backupPassphrase,
+            zones: usb,
+            keyringStore: InMemoryKeyringStore(),
+            databasePassphrase: databasePassphrase,
+          ),
+          throwsA(isA<BackupVerificationException>()),
+        );
+        expect(readMarker(usb, oldKey), 'good_data');
+      }
+    });
+  });
+
+  group('MITTEL-5 interrupted restore', () {
+    Future<String> newArchive() async => writeArchive(
+          name: 'new',
+          dbBytes: encryptedDatabaseBytes('source', newKey, 'new_data'),
+          databaseKey: newKey,
+        );
+
+    /// The database must open with at least one key that survived in the keyring.
+    void expectDatabaseUsable(AppZones zones, _CrashingKeyring keyring) {
+      final Set<String> markers = <String>{
+        for (final String key in keyring.values) ?readMarker(zones, key),
+      };
+      expect(
+        markers,
+        anyOf(<String>{'old_data'}, <String>{'new_data'}),
+        reason: 'lernapp.db is missing or no stored key opens it',
+      );
+    }
+
+    for (final bool stored in <bool>[false, true]) {
+      test('MITTEL-5 crash ${stored ? 'after' : 'before'} the first keyring write keeps the database usable', () async {
+        final AppZones zones = makeZones('target');
+        createDatabase(zones, oldKey, 'old_data');
+        final _CrashingKeyring keyring = _CrashingKeyring(
+          <String, String>{KeyringKeys.databaseKey: oldKey},
+          crashOnWrite: true,
+          storeBeforeCrash: stored,
+        );
+
+        unawaited(
+          backupService.restoreBackup(
+            backupPath: await newArchive(),
+            passphrase: backupPassphrase,
+            zones: zones,
+            keyringStore: keyring,
+          ),
+        );
+        await keyring.crashed.future;
+
+        expectDatabaseUsable(zones, keyring);
+      });
+    }
+
+    test('MITTEL-5 crash right before the new database is moved in place keeps the database usable', () async {
+      final AppZones zones = makeZones('target');
+      createDatabase(zones, oldKey, 'old_data');
+      final String archive = await newArchive();
+      final _CrashingKeyring keyring = _CrashingKeyring(
+        <String, String>{KeyringKeys.databaseKey: oldKey},
+      );
+      final _FaultyFileSystem fs = _FaultyFileSystem(
+        crashOnRenameTo: zones.databasePath,
+      );
+
+      IOOverrides.runWithIOOverrides<void>(
+        () => unawaited(
+          backupService.restoreBackup(
+            backupPath: archive,
+            passphrase: backupPassphrase,
+            zones: zones,
+            keyringStore: keyring,
+          ),
+        ),
+        fs,
+      );
+      await fs.crashed.future;
+
+      expectDatabaseUsable(zones, keyring);
+    });
+
+    test('MITTEL-5 a failing cleanup of old sidecar files never destroys both databases', () async {
+      final AppZones zones = makeZones('target');
+      createDatabase(zones, oldKey, 'old_data');
+      File('${zones.databasePath}-journal').writeAsBytesSync(<int>[]);
+      final String archive = await newArchive();
+      final _CrashingKeyring keyring = _CrashingKeyring(
+        <String, String>{KeyringKeys.databaseKey: oldKey},
+      );
+
+      await IOOverrides.runWithIOOverrides<Future<void>>(
+        () async {
+          try {
+            await backupService.restoreBackup(
+              backupPath: archive,
+              passphrase: backupPassphrase,
+              zones: zones,
+              keyringStore: keyring,
+            );
+          } on FileSystemException {
+            // Reporting the failure is fine as long as one database survives.
+          }
+        },
+        _FaultyFileSystem(failDeleteContaining: '-journal.rollback'),
+      );
+
+      expectDatabaseUsable(zones, keyring);
+    });
+
+    test('MITTEL-5 a complete wipe also removes leftovers of an interrupted restore', () async {
+      final AppZones zones = makeZones('target');
+      createDatabase(zones, oldKey, 'old_data');
+      for (final String suffix in <String>['.restore.tmp', '.rollback.tmp']) {
+        File('${zones.databasePath}$suffix').writeAsBytesSync(<int>[1, 2, 3]);
+      }
+
+      await const WipeService().wipeAllAppData(
+        zones: zones,
+        keyringStore: InMemoryKeyringStore(),
+      );
+
+      expect(
+        Directory(zones.zone3UserDataDir)
+            .listSync()
+            .map((FileSystemEntity e) => p.basename(e.path)),
+        isEmpty,
+      );
+    });
+  });
+
+  test('MITTEL-6 opening a database never lowers a newer user_version', () {
+    final AppZones zones = makeZones('target');
+    int withRawDatabase(int Function(CommonDatabase db) action) {
+      final CommonDatabase db =
+          const NativeSqlite3DatabaseFactory().openFile(zones.databasePath);
+      try {
+        db.execute("PRAGMA key = '$oldKey';");
+        return action(db);
+      } finally {
+        db.close();
+      }
+    }
+
+    createDatabase(zones, oldKey, 'old_data');
+    withRawDatabase((CommonDatabase db) {
+      db.execute('PRAGMA user_version = 2;');
+      return 2;
+    });
+
+    try {
+      AppDatabase.open(path: zones.databasePath, encryptionKey: oldKey).close();
+    } on Exception {
+      // Rejecting a newer schema is the expected fix.
+    }
+
+    expect(
+      withRawDatabase(
+        (CommonDatabase db) =>
+            db.select('PRAGMA user_version;').single['user_version'] as int,
+      ),
+      2,
+    );
+  });
+
+  group('MITTEL-7 MnemonicMerger', () {
+    const MnemonicCardState first = MnemonicCardState(
+      chunkId: 'chk_1',
+      elaboratedStoryMd: 'Fassung 1',
+      deviceId: 'dev_a',
+      updatedAtUtc: t0,
+    );
+
+    test('MITTEL-7 equal timestamp and device resolve independently of arrival order', () {
+      final MnemonicCardState second =
+          first.copyWith(elaboratedStoryMd: 'Fassung 2');
+      MnemonicCardState winnerOf(List<MnemonicCardState> candidates) =>
+          MnemonicMerger()
+              .mergeAll(candidates: candidates, archivedAtUtc: t0 + 1)
+              .winner;
+
+      expect(
+        winnerOf(<MnemonicCardState>[first, second]),
+        winnerOf(<MnemonicCardState>[second, first]),
+      );
+    });
+
+    test('MITTEL-7 importing the same losing version twice yields the same historyId', () {
+      final MnemonicCardState current = first.copyWith(
+        elaboratedStoryMd: 'Neuere Fassung',
+        updatedAtUtc: t0 + 10,
+      );
+      String archivedId(int archivedAtUtc) => MnemonicMerger()
+          .mergePair(
+            current: current,
+            incoming: first,
+            archivedAtUtc: archivedAtUtc,
+          )
+          .archivedLoser!
+          .historyId;
+
+      expect(archivedId(t0 + 20), archivedId(t0 + 30));
+    });
+  });
+
+  group('NIEDRIG', () {
+    test('NIEDRIG-1 a segment stored under a foreign file name is rejected', () async {
+      const EncryptedSegmentCodec codec = EncryptedSegmentCodec();
+      final List<int> key = List<int>.filled(32, 7);
+      final File original = await codec.writeSegmentFile(
+        rootDirPath: root.path,
+        segment: SyncSegment(
+          deviceId: 'dev_a',
+          sequenceNumber: 1,
+          createdAtUtc: t0,
+          events: const <ReviewEvent>[],
+          mnemonicUpdates: const <MnemonicCardState>[],
+        ),
+        secretKeyBytes: key,
+      );
+      final String renamed = p.join(p.dirname(original.path), 'dev_b_9.enc');
+      original.copySync(renamed);
+
+      await expectLater(
+        codec.readSegmentFile(filePath: renamed, secretKeyBytes: key),
+        throwsA(isA<SegmentCodecException>()),
+      );
+    });
+
+    test('NIEDRIG-2 Again in the learning step keeps needsRecheck', () {
+      final UserProgressState state = UserProgressState.initial(
+        chunkId: 'chk_1',
+        paramSetId: FsrsParameterSet.defaultV1.paramSetId,
+        lifecycleState: LifecycleState.inSrs,
+        updatedAtUtc: t0,
+      ).copyWith(needsRecheck: true);
+
+      final UserProgressState next = const ReviewEventApplier().applyReviewEvent(
+        state: state,
+        event: ReviewEvent(
+          eventId: '018f0000-0000-7000-8000-000000000001',
+          chunkId: 'chk_1',
+          deviceId: 'dev_a',
+          phase: ReviewPhase.srsRecall,
+          outcome: ReviewOutcome.failed,
+          fsrsRating: FsrsRating.again,
+          paramSetId: FsrsParameterSet.defaultV1.paramSetId,
+          rawTimestampUtc: t0 + 600,
+          timestampUtc: t0 + 600,
+        ),
+        paramSet: FsrsParameterSet.defaultV1,
+        targetRetention: 0.90,
+      );
+
+      expect(next.needsRecheck, isTrue);
+    });
+
+    test('NIEDRIG-3 a passphrase containing NUL never shows up in the exception', () {
+      Object? error;
+      try {
+        AppDatabase.open(
+          path: makeZones('target').databasePath,
+          encryptionKey: 'geheim\u0000rest',
+        ).close();
+      } catch (e) {
+        error = e;
+      }
+      expect(error, isNotNull);
+      expect('$error', isNot(contains('geheim')));
+    });
+  });
+}
+
+/// Keyring whose write never returns, which freezes the restore like a crash.
+class _CrashingKeyring implements KeyringStore {
+  _CrashingKeyring(
+    Map<String, String> entries, {
+    this.crashOnWrite = false,
+    this.storeBeforeCrash = false,
+  }) : _entries = Map<String, String>.from(entries);
+
+  final Map<String, String> _entries;
+  final bool crashOnWrite;
+  final bool storeBeforeCrash;
+  final Completer<void> crashed = Completer<void>();
+
+  Iterable<String> get values => _entries.values;
+
+  @override
+  Future<String?> read(String key) async => _entries[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (!crashOnWrite || storeBeforeCrash) _entries[key] = value;
+    if (crashOnWrite) {
+      if (!crashed.isCompleted) crashed.complete();
+      await Completer<void>().future;
+    }
+  }
+
+  @override
+  Future<void> delete(String key) async => _entries.remove(key);
+
+  @override
+  Future<void> deleteAll() async => _entries.clear();
+}
+
+/// File system that freezes on a rename or fails on a delete.
+final class _FaultyFileSystem extends IOOverrides {
+  _FaultyFileSystem({this.crashOnRenameTo, this.failDeleteContaining});
+
+  final String? crashOnRenameTo;
+  final String? failDeleteContaining;
+  final Completer<void> crashed = Completer<void>();
+
+  @override
+  File createFile(String path) => _FaultyFile(super.createFile(path), this);
+}
+
+/// Delegates the file operations a restore needs and injects the faults.
+class _FaultyFile implements File {
+  _FaultyFile(this._file, this._fs);
+
+  final File _file;
+  final _FaultyFileSystem _fs;
+
+  void _checkDelete() {
+    final String? pattern = _fs.failDeleteContaining;
+    if (pattern != null && path.contains(pattern)) {
+      throw FileSystemException('Simulated file lock', path);
+    }
+  }
+
+  @override
+  String get path => _file.path;
+  @override
+  Directory get parent => _file.parent;
+  @override
+  bool existsSync() => _file.existsSync();
+  @override
+  Future<bool> exists() => _file.exists();
+  @override
+  int lengthSync() => _file.lengthSync();
+  @override
+  Future<int> length() => _file.length();
+  @override
+  Uint8List readAsBytesSync() => _file.readAsBytesSync();
+  @override
+  Future<Uint8List> readAsBytes() => _file.readAsBytes();
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) =>
+      _file.readAsString(encoding: encoding);
+  @override
+  Future<File> writeAsBytes(
+    List<int> bytes, {
+    FileMode mode = FileMode.write,
+    bool flush = false,
+  }) =>
+      _file.writeAsBytes(bytes, mode: mode, flush: flush);
+  @override
+  void writeAsBytesSync(
+    List<int> bytes, {
+    FileMode mode = FileMode.write,
+    bool flush = false,
+  }) =>
+      _file.writeAsBytesSync(bytes, mode: mode, flush: flush);
+  @override
+  Future<File> copy(String newPath) => _file.copy(newPath);
+  @override
+  File copySync(String newPath) => _file.copySync(newPath);
+  @override
+  Future<File> rename(String newPath) async {
+    if (_fs.crashOnRenameTo == newPath) {
+      if (!_fs.crashed.isCompleted) _fs.crashed.complete();
+      await Completer<void>().future;
+    }
+    return _file.rename(newPath);
+  }
+
+  @override
+  void deleteSync({bool recursive = false}) {
+    _checkDelete();
+    _file.deleteSync(recursive: recursive);
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    _checkDelete();
+    return _file.delete(recursive: recursive);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError(
+        '_FaultyFile does not delegate ${invocation.memberName}.',
+      );
+}

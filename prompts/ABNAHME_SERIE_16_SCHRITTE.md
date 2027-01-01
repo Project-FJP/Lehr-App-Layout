@@ -2,7 +2,16 @@
 
 > **Status:** Bereit für die direkte Ausführung in **Antigravity (empfohlen)** oder **Google AI Studio (Fallback)**.  
 > **Voraussetzung:** Lege `SPEC_V4.md` als alleinige Quelle der Wahrheit im Repository-Wurzelverzeichnis ab (`./SPEC_V4.md`) bzw. hänge sie in Google AI Studio als Datei an.  
-> **Repository-Check:** Alle 30 Zielordner, `.gitignore` (inkl. 3-Zonen-/SQLCipher-/Obsidian-Schutz), abhängigkeitsfreie `analysis_options.yaml` und `.agents/environment.json` sind vorbereitet. Alle 71 Zieldateien der Schritte `01/16`–`16/16` existieren bewusst noch nicht.
+> **Repository-Check:** Alle 30 Zielordner, `.gitignore` (inkl. 3-Zonen-/SQLCipher-/Obsidian-Schutz), abhängigkeitsfreie `analysis_options.yaml` und `.agents/environment.json` sind vorbereitet. Alle 75 Zieldateien der Schritte `01/16`–`16/16` (inkl. Zwischenschritt `09b/16`) existieren bewusst noch nicht.
+
+---
+
+## Ergänzungen vom 31.12.2026
+
+- **Zwischenschritt `09b/16`:** Er liefert die Repositories, die Schritt 16 verdrahtet und die bisher kein Schritt angelegt hat. Reihenfolge: `09` → `09b` → `10`.
+- **Paket `material_ui`:** Es ersetzt `package:flutter/material.dart`, das seit Flutter 3.50 veraltet ist.
+- **Gemeisterte Karten:** Fällige `MASTERED`-Karten werden wie SRS-Karten eingeplant.
+- **Studie Wen et al. 2026:** Zitiert wird der begutachtete Artikel statt des Kongress-Abstracts.
 
 ---
 
@@ -37,7 +46,7 @@ Starte die Umsetzung der 16-Schritte-Serie gemäß `./SPEC_V4.md` und `./prompts
 
 Verbindliche Skills (vor Start laden & befolgen):
 - test-driven-development: Für jeden Schritt zuerst den zugehörigen Test schreiben und fehlschlagen sehen, bevor Implementierungscode erstellt wird.
-- executing-plans: Schritte 01/16 bis 16/16 strikt sequenziell und ohne stille Abweichungen abarbeiten.
+- executing-plans: Schritte 01/16 bis 16/16 (inkl. 09b/16 nach 09/16) strikt sequenziell und ohne stille Abweichungen abarbeiten.
 - verification-before-completion: Nach jedem Schritt echte Terminal-Evidenz (`flutter analyze` und den Schritt-Test, ab Schritt 14 zusätzlich `dart run tool/content_linter.dart`) prüfen, bevor der Schritt als abgeschlossen gilt.
 - code-review: Nach Schritt 16 ein abschließendes Review des Gesamtstands durchführen.
 
@@ -74,7 +83,7 @@ Für JEDEN einzelnen Schritt-Prompt gelten ausnahmslos diese Betriebsregeln:
    - Paketname in `pubspec.yaml` ist exakt `lernapp`. Alle internen Imports nutzen ausschließlich `package:lernapp/...` (Ausnahme: Test-Import von `tool/content_linter.dart` über relativen Pfad `../../tool/content_linter.dart`).
    - Namens-Mapping: Dart-Klassen, -Methoden und -Felder nutzen konsequent idiomatisches `camelCase` (z. B. `timestampUtc`, `lastReviewUtc`, `nextReviewUtc`, `fsrsRating`, `elaborationTimeMs`, `needsRecheck`, `lapsesSinceLeech`). SQLite-Spalten sowie JSON-/YAML-Keys nutzen exakt die `snake_case`-Namen aus `SPEC_V4.md` via `toMap()` / `fromMap()`.
    - Zeit-Einheiten: ALLE `*_utc` / `*Utc`-Felder (`timestampUtc`, `rawTimestampUtc`, `lastReviewUtc`, `nextReviewUtc`, `updatedAtUtc`) sind `int` Unix-Epoch-Sekunden (UTC) (konsistent mit `+ 600` = 10 Min in Schritt 04 und `timestampUtc = max(rawTimestampUtc, prevDeviceTimestampUtc + 1)` einmalig durch das schreibende Gerät in Schritt 05). ALLE `*_ms` / `*Ms`-Felder (`elaborationTimeMs`, `elapsedMs`, `20000`, `2000`) sind `int` Millisekunden.
-   - Abhängigkeits-Grenze: Es dürfen ausschließlich Pakete aus Schritt 01 (`flutter`, `sqlite3`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `flutter_test`) sowie Dart-/Flutter-SDK-Bibliotheken (z. B. `dart:io` `HttpClient`, `MethodChannel`) importiert werden – keine undeklarierten Drittpakete für HTTP, State-Management oder Keyring.
+   - Abhängigkeits-Grenze: Es dürfen ausschließlich Pakete aus Schritt 01 (`flutter`, `sqlite3`, `cryptography`, `path`, `path_provider`, `yaml`, `uuid`, `material_ui`, `flutter_test`) sowie Dart-/Flutter-SDK-Bibliotheken (z. B. `dart:io` `HttpClient`, `MethodChannel`) importiert werden – keine undeklarierten Drittpakete für HTTP, State-Management oder Keyring.
 3. ERST ABNAHME, DANN VOLLSTÄNDIGER CODE:
    - Prüfe mitgelieferten Ist-Code Punkt für Punkt gegen die Abnahmekriterien des Schritts.
    - Gib zuerst ein ultrakompaktes Prüf-Protokoll aus: Urteil (`FREIGABEFÄHIG` oder `KORREKTUR / NEUANLAGE NÖTIG`) + Stichpunkte zu gefundenen Fehlern/Lücken.
@@ -101,7 +110,7 @@ Kontext-Referenzen (nur lesen, NICHT neu ausgeben):
 - Bestehende `analysis_options.yaml` im Repo-Root (nutzt kein `flutter_lints` – nicht als Pflichtpaket aufnehmen!)
 
 Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 0 & Teil 6.1) auf folgende Abnahmekriterien:
-1. `pubspec.yaml` nutzt exakt `name: lernapp`, stabiles Dart 3 / Flutter (Material 3), registriert die späteren Asset-Ordner (`assets/content/es_pro_a1_b1/`, `assets/audio/`, `assets/images/`) und enthält genau die minimal nötigen Pakete: `sqlite3: ^3.9.5` (Dart FFI; SQLCipher-Laufzeit für App & Headless-Tests über den Top-Level-Eintrag `hooks: user_defines: sqlite3: source: sqlcipher4` gemäß SPEC_V4.md Teil 0.1; `sqlcipher_flutter_libs` ist verboten, da ab `0.7.0+eol` ohne Funktion), `cryptography` (Argon2id + AES-GCM), `path`, `path_provider`, `yaml`, `uuid` (UUIDv7) sowie `flutter_test` – ohne überflüssige Bloat-Pakete.
+1. `pubspec.yaml` nutzt exakt `name: lernapp`, stabiles Dart 3 / Flutter (Material 3), registriert die späteren Asset-Ordner (`assets/content/es_pro_a1_b1/`, `assets/audio/`, `assets/images/`) und enthält genau die minimal nötigen Pakete: `sqlite3: ^3.9.5` (Dart FFI; SQLCipher-Laufzeit für App & Headless-Tests über den Top-Level-Eintrag `hooks: user_defines: sqlite3: source: sqlcipher4` gemäß SPEC_V4.md Teil 0.1; `sqlcipher_flutter_libs` ist verboten, da ab `0.7.0+eol` ohne Funktion), `cryptography` (Argon2id + AES-GCM), `path`, `path_provider`, `yaml`, `uuid` (UUIDv7), `material_ui: ^1.14.0` (Material Design 3) sowie `flutter_test` – ohne überflüssige Bloat-Pakete.
 2. `AppZonesResolver` in `lib/core/config/app_zones.dart` trennt strikt Zone 1 (Read-Only App/Assets, auf Linux nutzerbeschreibbar unter `~/.local/share/lernapp/bin/` statt root-pflichtigem `/opt/`), Zone 2 (löschbarer Cache) und Zone 3 (`lernapp.db`, `backups/`, optionaler Obsidian-Vault-Pfad).
 3. Portable-Modus: Liegt neben der Desktop-Executable eine Datei `.portable`, werden Zone 2 auf `./portable_data/cache/` und Zone 3 auf `./portable_data/userdata/` umgeleitet und `requiresPassphraseUnlock == true` gesetzt.
 4. `app_zones_test.dart` testet Standard-Auflösung (Linux/macOS/Windows/Mobile) und `.portable`-Modus über injizierte Dateisystem-/Plattform-Parameter ohne echte OS-Seiteneffekte.
@@ -241,7 +250,7 @@ Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 
 Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 2.1, 2.3, 2.6, 2.7 & 3.2) auf folgende Abnahmekriterien:
 1. `DagValidator` erkennt Selbstreferenzen, Zyklen beliebiger Tiefe und fehlende Zielknoten in `concept_prerequisites` deterministisch und schaltet ein `ConceptNode` erst frei (`LOCKED -> INTRODUCED`), wenn alle Prerequisites in `{IN_SRS, MASTERED}` sind.
-2. ECHTES SEKUNDEN-BUDGET in `SessionQueueBuilder`: Rechnet mit `budgetMinutes * 60` (`120s`, `300s`, `600s`) über `estimatedSeconds` der Tasks (niemals starre Kartenanzahl!). Beachtet Reihenfolge: (1) tägliches Brain Warm-Up (`30s`, überspringbar), (2) fällige `10 Min`-Learning-Steps, (3) fällige SRS-Karten (inkl. automatischer Bündelung von 6 kompatiblen fälligen Chunks zu 1 `deep_match_memory` à `105s`, falls Budget reicht), (4) max. 1 `LEECH_PAUSED`-Rehab (`65s`), (5) neue `INTRODUCED`-Chunks (`85s`) NUR falls kein schwerer Backlog vorliegt.
+2. ECHTES SEKUNDEN-BUDGET in `SessionQueueBuilder`: Rechnet mit `budgetMinutes * 60` (`120s`, `300s`, `600s`) über `estimatedSeconds` der Tasks (niemals starre Kartenanzahl!). Beachtet Reihenfolge: (1) tägliches Brain Warm-Up (`30s`, überspringbar), (2) fällige `10 Min`-Learning-Steps, (3) fällige SRS-Karten in `IN_SRS` oder `MASTERED` (inkl. automatischer Bündelung von 6 kompatiblen fälligen Chunks zu 1 `deep_match_memory` à `105s`, falls Budget reicht), (4) max. 1 `LEECH_PAUSED`-Rehab (`65s`), (5) neue `INTRODUCED`-Chunks (`85s`) NUR falls kein schwerer Backlog vorliegt.
 3. Zweistufige Backlog-Priorisierung: Übersteigt das überfällige SRS-Volumen `2 * budgetSeconds`, werden `0` neue Chunks eingeplant. Fällige Karten werden sortiert: zuerst Rettungsfenster `0.70 <= R <= targetRetention` aufsteigend nach `|targetRetention - R|`, danach `R < 0.70` absteigend nach `Stability`. Interleaving verhindert > 2 Karten desselben Konzepts direkt nacheinander.
 4. `SensoryCueResolver` formuliert alle 6 Sinneskanäle (`movement`, `visual`, `sound`, `smell`, `taste`, `touch`) passend zu `sensoryMode` (`active` = physisch ausführen/laut sprechen vs. `commute` = mentale motorische/sensorische Simulation).
 5. `session_backlog_budget_test.dart` verifiziert `UT-02`, DAG-Zyklen-Ablehnung und Sekunden-Obergrenze.
@@ -346,6 +355,38 @@ Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dies
 
 ---
 
+## Schritt 09b/16 — Datenzugriff: Inhalte, Lernfortschritt & Profil (`IT-05`)
+
+```text
+ABNAHME & FERTIGSTELLUNG – SCHRITT 09b/16: Repositories für Inhalte, Lernfortschritt & Profil
+NICHT ZUSAMMENFÜHREN: Bearbeite ausschließlich die unten genannten Zieldateien dieses Schritts.
+
+Zieldateien dieses Schritts:
+- `lib/core/db/content_repository.dart`
+- `lib/core/db/progress_repository.dart`
+- `lib/core/db/profile_repository.dart`
+- `test/core/db/repositories_test.dart`
+
+Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
+- `lib/core/db/app_database.dart` & `content_upserter.dart` (Schritt 02)
+- `lib/core/fsrs/fsrs_models.dart`, `fsrs6_math.dart` & `review_event_applier.dart` (Schritt 04)
+- `lib/core/sync/event_replay_engine.dart` (Schritt 05)
+- `lib/core/session/dag_validator.dart` & `session_queue_builder.dart` (Schritt 06)
+- `lib/core/games/game_models.dart` (Schritt 07)
+
+Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 1.2, 1.3, 2.1 & 2.7) auf folgende Abnahmekriterien:
+1. `ContentRepository` spielt Domain, Module, `ConceptNodes`, Prerequisites, `MicroChunks`, `TaskVariants` und `StudyNewsItems` ein. Vor dem ersten Schreiben lehnt es einen ungültigen Prerequisite-Graphen über `DagValidator` ab. `MicroChunks` laufen ausschließlich über `ContentUpserter`, alle anderen Tabellen über `ON CONFLICT ... DO UPDATE` (niemals `INSERT OR REPLACE`). Entfallene Konzepte und Aufgaben erhalten `status = 'archived'`; gelöscht werden dürfen nur Zeilen aus `concept_prerequisites`. Ein abgebrochener Import lässt sich wiederholen und führt zum selben Ergebnis.
+2. `ContentRepository` legt `fsrs6_default_v1` in `fsrs_parameter_sets` an, falls die Zeile fehlt, und liefert Module, Konzepte, Chunks, Aufgaben und News als typisierte Modelle.
+3. `ProgressRepository` erzeugt ein `ReviewEvent` mit UUIDv7, übergebener `deviceId` und Uhrzeit sowie `timestampUtc` aus `EventReplayEngine.resolveDeviceEventTimestamp` (Vorgänger = größter `timestamp_utc` dieses Geräts über alle Chunks). Es wendet das Event über `ReviewEventApplier` an und speichert Event und `UserProgressState` in EINER Transaktion. Schlägt ein Teil fehl, bleibt beides unverändert. Mehrere Events einer Aktion (z. B. 6 aus `deep_match_memory`) werden gemeinsam oder gar nicht gespeichert.
+4. `ProgressRepository` leitet Konzept-Zustände ab und schaltet Konzepte frei, beides nach Teil 2.1. Es liefert für `SessionQueueBuilder` nur Kandidaten mit aktivem Chunk und aktivem Konzept; `estimatedSeconds` und `taskId` stammen aus der aktiven `srs_recall`-Aufgabe mit der kleinsten `task_id`.
+5. `ProfileRepository` liest und speichert `UserKnowledgeProfile` sowie `MnemonicCardState`, ohne andere Zeilen zu verändern.
+6. Kein Repository liest selbst die Uhr oder importiert Flutter. `repositories_test.dart` verifiziert `IT-05` mit einer echten Datenbank im Arbeitsspeicher, inkl. Rollback bei einem Fehler in der Mitte und erneutem Import ohne Verlust von Lernständen.
+
+Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dieses Schritts.
+```
+
+---
+
 ## Schritt 10/16 — MD3-UI Zone A (Teil 1): Theme, Adaptive Shell, Onboarding (`S-01`) & Heute-Dashboard (`S-02`)
 
 ```text
@@ -364,7 +405,7 @@ Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 - `lib/core/games/game_models.dart` (Schritt 07)
 
 Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 4.1–4.4) auf folgende Abnahmekriterien:
-1. `app_theme.dart`: Reines Material Design 3 (`useMaterial3: true`, Light & Dark ColorScheme mit WCAG-AA-Kontrast >= 4.5:1, Mindest-Touch-Targets `48x48 dp`, Beachtung von `MediaQuery.disableAnimations`).
+1. `app_theme.dart`: Reines Material Design 3 über `package:material_ui/material_ui.dart` (niemals `package:flutter/material.dart`; `useMaterial3: true`, Light & Dark ColorScheme mit WCAG-AA-Kontrast >= 4.5:1, Mindest-Touch-Targets `48x48 dp`, Beachtung von `MediaQuery.disableAnimations`).
 2. `adaptive_shell.dart`: Setzt die MD3-Breakpoints exakt um (`< 600dp`: `NavigationBar` unten; `600–839dp`: `NavigationRail`; `>= 840dp`: `NavigationRail` + zentriertes 2-Spalten-/MaxWidth-Layout) mit den 4 Hauptzielen *Heute*, *Themenpfad*, *Gehirn & Wissen*, *Fortschritt* sowie TopAppBar-Aktionen für *Grounded Suche* (`S-06`) und *Einstellungen/Vault* (`S-07`).
 3. `onboarding_screen.dart` (`S-01`): Datensparsames lokales Setup ohne Account-Zwang (Alltagsinteressen, bekannte Sprachen, Wochenziel 1–7 Tage, Zeitbudget 2/5/10 Min, Aktiv-/Unterwegs-Modus).
 4. `today_dashboard_screen.dart` (`S-02`): `ElevatedCard` (`Shape.ExtraLarge` 28dp) mit 1-Tap-Start (mit Warm-Up oder Direktstart), `SegmentedButton` für `2 / 5 / 10 Min`, Aktiv-/Unterwegs-Umschalter, druckfreies Wochenziel inkl. Freeze-Anzeige (keine strafenden Streaks!) und ruhige optionale Wissens-Vorschaukarte.
@@ -520,7 +561,7 @@ Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 0.1, 1.1, 4.3, 5.1 & 5.
 2. `es_pro_seed_pack.dart` + `es_a1_042_el_pato.md` liefern ein sofort offline spielbares Referenzmodul *Alltags- & Berufs-Spanisch (A1–B1)* mit:
    - mindestens 3 `ConceptNodes` in einem echten, zyklenfreien Prerequisite-DAG (z. B. *Artikel & Restaurant-Basis* -> *Verwechslungspaare im Arbeitsessen* -> *Vergangenheit im Beruf: Indefinido vs. Imperfecto*),
    - mindestens **10 vollständigen `MicroChunks`** (je mit Wortlimits <= 45/65 Wörtern, >= 2 `example_connections`, mind. 3–6 `sensory_cues` inkl. `taste` bei Gastronomie, `strict_minimal_pairs` wie `la pata`/`el plato`, `memory_pairs` auf Stufe 1–3 und mindestens je 1 `comprehension`- + 1 objektiver `srs_recall`-Aufgabe mit `why_wrong_md`), sodass ein volles 3×4-`deep_match_memory` und `concept_sorter` (*Indefinido* vs. *Imperfecto* bzw. *por* vs. *para*) sofort spielbar sind.
-3. Mindestens 4 kuratierte `StudyNewsItem`-Einträge: 2 Praxistipps (Schlaf/Spacing, Fehlerkultur) + die 2 realen 2026er Studien aus SPEC_V4.md Teil 7 mit wissenschaftlich exakter Anti-Neuromythen-Einordnung (*Ronca et al., Brain Research 2026, DOI 10.1016/j.brainres.2026.150253* als `evidence_level: 'human_rct'` mit Fokus auf Aufmerksamkeit/Inhibition statt Gedächtnistest; *Y. Wen et al., Sleep Medicine 138, 2026* explizit als `evidence_level: 'animal_preclinical'`).
+3. Mindestens 4 kuratierte `StudyNewsItem`-Einträge: 2 Praxistipps (Schlaf/Spacing, Fehlerkultur) + die 2 realen 2026er Studien aus SPEC_V4.md Teil 7 mit wissenschaftlich exakter Anti-Neuromythen-Einordnung (*Ronca et al., Brain Research 2026, DOI 10.1016/j.brainres.2026.150253* als `evidence_level: 'human_rct'` mit Fokus auf Aufmerksamkeit/Inhibition statt Gedächtnistest; *Y. Wen et al., Brain, Behavior, & Immunity – Health 2026, DOI 10.1016/j.bbih.2026.101237* explizit als `evidence_level: 'animal_preclinical'`).
 4. `es_pro_pack_validation_test.dart` importiert `../../tool/content_linter.dart` und jagt das gesamte Seed-Paket sowie `es_a1_042_el_pato.md` durch alle anwendbaren Regeln von `ContentLinter` (`requireReadme: false`, da `README.md` erst in Schritt 16 folgt) – `0` Verstöße.
 
 Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dieses Schritts.
@@ -545,6 +586,7 @@ Zieldateien dieses Schritts:
 Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 - `lib/core/config/app_zones.dart` (Schritt 01)
 - `lib/core/db/app_database.dart` & `content_upserter.dart` (Schritt 02)
+- `lib/core/db/content_repository.dart`, `progress_repository.dart` & `profile_repository.dart` (Schritt 09b)
 - `lib/core/security/keyring_store.dart`, `backup_service.dart` & `wipe_service.dart` (Schritt 03)
 - `lib/core/session/session_queue_builder.dart` (Schritt 06)
 - `lib/ui/theme/app_theme.dart`, `lib/ui/zone_a/*.dart` (Schritte 10–11)
