@@ -325,7 +325,10 @@ CREATE INDEX IF NOT EXISTS idx_study_news_category_evidence
   - **`PATCH` / `MINOR`:** `micro_chunks` wird aktualisiert; `user_progress_state` (inkl. `fsrs_stability`, `fsrs_difficulty`, `reps`, `next_review_utc`, `needs_recheck`) bleibt vollständig unverändert.
   - **`MAJOR`:** `micro_chunks` wird aktualisiert; in `user_progress_state` wird `needs_recheck = 1` gesetzt, **ohne** `fsrs_stability`, `fsrs_difficulty`, `reps` oder `lapses_total` zurückzusetzen.
   - **Entfallene Chunks** (in neuem Paket-Snapshot nicht mehr enthalten): Kein `DELETE`! Stattdessen `micro_chunks.status = 'archived'` und in `user_progress_state` `lifecycle_state = 'ARCHIVED'`.
-  - **Wiederkehrende Chunks** (zuvor `micro_chunks.status = 'archived'`, erneut als `status = 'active'` ausgeliefert): Ein Lernstand in `user_progress_state` mit `lifecycle_state = 'ARCHIVED'` wird reaktiviert (`lapses_since_leech >= 4` → `'LEECH_PAUSED'`; sonst `last_review_utc IS NULL` → `'LOCKED'`; sonst `'IN_SRS'`). Sämtliche FSRS-Werte und Zähler bleiben unverändert; ein `MAJOR`-Update setzt weiterhin `needs_recheck = 1`.
+  - **Wiederkehrende Chunks** (zuvor archiviert, auch über einen Umweg über `draft`, und erneut als `status = 'active'` ausgeliefert): Ein Lernstand in `user_progress_state` mit `lifecycle_state = 'ARCHIVED'` wird reaktiviert (`lapses_since_leech >= 4` → `'LEECH_PAUSED'`; sonst `last_review_utc IS NULL` → `'LOCKED'`; sonst `'IN_SRS'`). Sämtliche FSRS-Werte und Zähler bleiben unverändert; ein `MAJOR`-Update setzt weiterhin `needs_recheck = 1`.
+  - **Direkt archiviert ausgelieferte Chunks** (`status = 'archived'` im Paket): Ein vorhandener Lernstand wird `lifecycle_state = 'ARCHIVED'`, genau wie bei entfallenen Chunks. FSRS-Werte und Zähler bleiben unverändert.
+  - **Umweg über `draft`:** Ein Wechsel nach `draft` ändert den `lifecycle_state` nicht. Ein archivierter Lernstand bleibt also `ARCHIVED`, ein aktiver behält seinen Zustand. Erst die Auslieferung als `active` reaktiviert einen archivierten Lernstand. Maßgeblich ist dabei `lifecycle_state = 'ARCHIVED'` und nicht der vorherige `micro_chunks.status`, damit auch `archived → draft → active` funktioniert.
+  - **`updated_at_utc` läuft nie rückwärts:** Ein Content-Update setzt `user_progress_state.updated_at_utc` auf das Maximum aus dem gespeicherten und dem neuen Wert, da das Replay dieses Feld als Sperre gegen verspätete Events nutzt.
 
 #### Serverless Event-Sourcing Sync (`lib/core/sync/`)
 - **Append-Only-Segmente:** Jedes Gerät schreibt ausschließlich eigene verschlüsselte Segmentdateien nach `_lernapp_sync/<device_id>_<seq>.enc` (Single-Writer pro Gerät, kein Backend-Server erforderlich).
@@ -333,7 +336,12 @@ CREATE INDEX IF NOT EXISTS idx_study_news_category_evidence
 - **Kanonisches Replay (`EventReplayEngine.replayChunk`):**
   1. Deduplizierung über `eventId` (UUIDv7).
   2. Strikte kanonische Sortierung nach `(timestampUtc ASC, deviceId ASC, eventId ASC)`.
-  3. Deterministische Neuberechnung von `UserProgressState` ausschließlich aus den sortierten Events — identisches Ergebnis unabhängig von der Ankunftsreihenfolge der Geräte-Segmente.
+  3. Deterministische Neuberechnung von `UserProgressState` ausschließlich aus den sortierten Events — identisches Ergebnis unabhängig von der Ankunftsreihenfolge der Geräte-Segmente. Ausnahme sind die zwei inhaltlichen Felder aus Punkt 4.
+  4. **Inhaltliche Felder beim vollen Replay (`EventReplayEngine.replayFullChunk`):** FSRS-Werte, Zähler und Fälligkeit entstehen ausschließlich aus den Events. Zwei Felder hängen zusätzlich vom Inhalt ab:
+     - **`ARCHIVED` folgt `micro_chunks.status`:** Bei `archived` ist das Ergebnis `ARCHIVED`. Bei `active` gilt der Zustand aus den Events. Bei `draft` bleibt ein gespeichertes `ARCHIVED` erhalten, sonst gilt der Zustand aus den Events.
+     - **`needs_recheck` bleibt bis zur nächsten bewerteten Abfrage:** Eine gespeicherte Markierung löscht nur ein `srs_recall`, das nach den Regeln aus Teil 3.4 wirksam ist und dessen `timestampUtc` größer ist als das gespeicherte `updated_at_utc`. Ältere, übersprungene und wirkungslose Events löschen sie nicht.
+     - **`updated_at_utc`** ist das Maximum aus dem gespeicherten Wert und dem Ergebnis des Replays.
+     - Der Vergleich mit dem gespeicherten `updated_at_utc` entspricht der Sperre im inkrementellen Replay und kommt ohne neue Spalte aus. Bewusst akzeptierte Grenze: Liegt nach dem Content-Update schon ein späteres unbewertetes Event vor, löscht eine verspätet eintreffende Bewertung von davor die Markierung nicht. Schlimmstenfalls wird eine Karte einmal zu viel geprüft.
 - **Einmalige Zeitstempel-Festlegung durch das schreibende Gerät:**
   - Alle Zeitwerte in `int` Unix-Epoch-Sekunden (UTC).
   - Das schreibende Gerät legt `timestampUtc` genau einmal beim Anlegen des Events fest, bevor es lokal gespeichert, repliziert oder in ein Segment geschrieben wird. `rawTimestampUtc` ist die abgelesene Geräteuhr, `prevDeviceTimestampUtc` der größte bisher vergebene `timestampUtc` desselben Geräts über alle Chunks (`null` beim ersten Event):
@@ -881,6 +889,7 @@ Jede `.md`-Inhaltsdatei (z. B. `assets/content/es_pro_a1_b1/es_a1_042_el_pato.md
 2. **`BackupService` (`backup_service.dart`):**
    - Erstellt portable `.lernbackup`-Archive: Schlüsselableitung via **Argon2id** aus Nutzer-Passphrase + zufälligem Salt, Verschlüsselung der Datenbank-/Export-Payload mit **AES-256-GCM** (`package:cryptography`) und Integritätsprüfung über ein **SHA-256-Manifest** (`format_version`, `created_at_utc`, `salt_b64`, `nonce_b64`, `payload_sha256`, `manifest_sha256`).
    - Falsche Passphrase oder manipulierte Bytes schlagen deterministisch mit spezifischer `BackupVerificationException` fehl.
+   - **Pflicht zur Datenbank-Passphrase:** Im Portable-Modus ist `databasePassphrase` beim Export Pflicht. Beim Restore ist sie Pflicht, sobald das Ziel portabel ist oder das Backup `requires_passphrase_unlock = true` trägt. Fehlt sie oder ist sie leer, bricht der Vorgang mit `BackupVerificationException` ab, bevor eine Datei oder ein Schlüssel verändert wird. Jeder Export und jeder Restore öffnet die Datenbank vorher mit ihrem Schlüssel und prüft sie mit `PRAGMA integrity_check`.
    - **Pre-Update-Snapshot-Rotation:** Vor Schema-/Content-Updates wird automatisch ein Snapshot in `backups/` abgelegt; es bleiben stets maximal die **letzten 5 Snapshots** erhalten (älteste werden rotiert).
 3. **`WipeService` (`wipe_service.dart`):**
    - Schließt `AppDatabase` geordnet.

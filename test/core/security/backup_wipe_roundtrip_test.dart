@@ -546,6 +546,7 @@ void main() {
         passphrase: 'backup-passphrase-123',
         outputPath: portableOut,
         createdAtUtc: baseUtc,
+        databasePassphrase: dek,
       );
       final Map<String, Object?> portableJson =
           (jsonDecode(portableFile.readAsStringSync()) as Map<Object?, Object?>)

@@ -233,7 +233,7 @@ ON CONFLICT(chunk_id) DO UPDATE SET
       _db.execute(
         '''
         UPDATE user_progress_state
-        SET lifecycle_state = 'ARCHIVED', updated_at_utc = ?
+        SET lifecycle_state = 'ARCHIVED', updated_at_utc = MAX(updated_at_utc, ?)
         WHERE chunk_id = ? AND lifecycle_state <> 'ARCHIVED';
         ''',
         <Object?>[chunk.updatedAtUtc, chunk.chunkId],
@@ -247,7 +247,7 @@ ON CONFLICT(chunk_id) DO UPDATE SET
               WHEN last_review_utc IS NULL THEN 'LOCKED'
               ELSE 'IN_SRS'
             END,
-            updated_at_utc = ?
+            updated_at_utc = MAX(updated_at_utc, ?)
         WHERE chunk_id = ? AND lifecycle_state = 'ARCHIVED';
         ''',
         <Object?>[chunk.updatedAtUtc, chunk.chunkId],
@@ -258,7 +258,7 @@ ON CONFLICT(chunk_id) DO UPDATE SET
       _db.execute(
         '''
         UPDATE user_progress_state
-        SET needs_recheck = 1, updated_at_utc = ?
+        SET needs_recheck = 1, updated_at_utc = MAX(updated_at_utc, ?)
         WHERE chunk_id = ?;
         ''',
         <Object?>[chunk.updatedAtUtc, chunk.chunkId],
@@ -326,7 +326,7 @@ ON CONFLICT(chunk_id) DO UPDATE SET
           _db.execute(
             '''
             UPDATE user_progress_state
-            SET lifecycle_state = 'ARCHIVED', updated_at_utc = ?
+            SET lifecycle_state = 'ARCHIVED', updated_at_utc = MAX(updated_at_utc, ?)
             WHERE chunk_id = ?;
             ''',
             <Object?>[updatedAtUtc, chunkId],
