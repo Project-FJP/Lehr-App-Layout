@@ -75,7 +75,7 @@ class BackupService {
   static const List<String> _sidecarSuffixes = <String>['-wal', '-shm', '-journal'];
 
   static final RegExp _snapshotPattern =
-      RegExp(r'^pre_update_(\d+)_(\d{3})\.db\.bak$');
+      RegExp(r'^pre_update_(\d+)_(\d{3,})\.db\.bak$');
 
   final Argon2idConfig kdfConfig;
   final int Function() _nowUtcSeconds;
@@ -265,7 +265,10 @@ class BackupService {
 
     final Map<String, Object?> root;
     try {
-      final Object? decoded = jsonDecode(await backupFile.readAsString());
+      // utf8.decode throws FormatException for bytes outside UTF-8, whereas
+      // readAsString would throw FileSystemException.
+      final Object? decoded =
+          jsonDecode(utf8.decode(await backupFile.readAsBytes()));
       if (decoded is! Map<Object?, Object?>) {
         throw const FormatException('Root backup structure must be a JSON object.');
       }
@@ -459,11 +462,11 @@ class BackupService {
     }
 
     final String verificationKey;
-    final String? rekeyToPassphrase;
+    final String? rekeyTo;
     final String? keyToStore;
     if (!manifestRequiresPassphrase && !targetIsPortable) {
       verificationKey = restoredKey!;
-      rekeyToPassphrase = null;
+      rekeyTo = null;
       keyToStore = restoredKey;
     } else if (!manifestRequiresPassphrase && targetIsPortable) {
       if (databasePassphrase == null || databasePassphrase.isEmpty) {
@@ -472,7 +475,7 @@ class BackupService {
         );
       }
       verificationKey = restoredKey!;
-      rekeyToPassphrase = databasePassphrase;
+      rekeyTo = databasePassphrase;
       keyToStore = null;
     } else if (manifestRequiresPassphrase && targetIsPortable) {
       if (databasePassphrase == null || databasePassphrase.isEmpty) {
@@ -481,7 +484,7 @@ class BackupService {
         );
       }
       verificationKey = databasePassphrase;
-      rekeyToPassphrase = null;
+      rekeyTo = null;
       keyToStore = null;
     } else {
       if (databasePassphrase == null) {
@@ -489,9 +492,12 @@ class BackupService {
           'Database passphrase is required to restore a passphrase-unlock backup.',
         );
       }
+      // Standard mode keeps a random DEK in the keyring, never the user
+      // passphrase (SPEC_V4.md Teil 0.2 Nr. 2).
+      final String freshDek = generateRandomHexKey();
       verificationKey = databasePassphrase;
-      rekeyToPassphrase = null;
-      keyToStore = databasePassphrase;
+      rekeyTo = freshDek;
+      keyToStore = freshDek;
     }
 
     Directory(zones.zone3UserDataDir).createSync(recursive: true);
@@ -512,13 +518,13 @@ class BackupService {
           'Restored database failed PRAGMA integrity_check.',
         );
 
-        if (rekeyToPassphrase != null) {
-          if (rekeyToPassphrase.contains('\u0000')) {
+        if (rekeyTo != null) {
+          if (rekeyTo.contains('\u0000')) {
             throw const BackupVerificationException(
               'Database passphrase must not contain NUL characters.',
             );
           }
-          final String escapedRekey = rekeyToPassphrase.replaceAll("'", "''");
+          final String escapedRekey = rekeyTo.replaceAll("'", "''");
           candidateDb.execute("PRAGMA rekey = '$escapedRekey';");
           candidateDb.close();
           candidateDb = null;
@@ -526,7 +532,7 @@ class BackupService {
 
           candidateDb = AppDatabase.open(
             path: tempDbFile.path,
-            encryptionKey: rekeyToPassphrase,
+            encryptionKey: rekeyTo,
             requireEncryption: true,
             factory: _databaseFactory,
           );
@@ -616,6 +622,9 @@ class BackupService {
   }
 
   /// Creates a pre-update snapshot in `backups/` and keeps at most [maxSnapshots].
+  ///
+  /// The new snapshot always sorts after every existing one, even when the
+  /// clock was set back: its timestamp is never smaller than the newest one.
   Future<File> createPreUpdateSnapshot({
     required AppZones zones,
     int? timestampUtc,
@@ -635,15 +644,14 @@ class BackupService {
     final Directory backupsDir = Directory(zones.backupsDir);
     backupsDir.createSync(recursive: true);
 
-    final int ts = timestampUtc ?? _nowUtcSeconds();
+    int ts = timestampUtc ?? _nowUtcSeconds();
     int nextSeq = 1;
-    for (final File existing in listPreUpdateSnapshots(zones)) {
-      final Match? match = _snapshotPattern.firstMatch(p.basename(existing.path));
-      if (match != null && int.parse(match.group(1)!) == ts) {
-        final int seq = int.parse(match.group(2)!);
-        if (seq >= nextSeq) {
-          nextSeq = seq + 1;
-        }
+    final List<File> existing = listPreUpdateSnapshots(zones);
+    if (existing.isNotEmpty) {
+      final ({int ts, int seq}) newest = _snapshotKey(existing.last.path)!;
+      if (newest.ts >= ts) {
+        ts = newest.ts;
+        nextSeq = newest.seq + 1;
       }
     }
 
@@ -661,7 +669,8 @@ class BackupService {
     return snapshot;
   }
 
-  /// Lists pre-update snapshots sorted from oldest to newest.
+  /// Lists pre-update snapshots sorted from oldest to newest by the numbers in
+  /// their names, timestamp first, then sequence.
   List<File> listPreUpdateSnapshots(AppZones zones) {
     final Directory backupsDir = Directory(zones.backupsDir);
     if (!backupsDir.existsSync()) return const <File>[];
@@ -669,12 +678,25 @@ class BackupService {
     final List<File> files = backupsDir
         .listSync()
         .whereType<File>()
-        .where((File f) => _snapshotPattern.hasMatch(p.basename(f.path)))
+        .where((File f) => _snapshotKey(f.path) != null)
         .toList();
-    files.sort(
-      (File a, File b) => p.basename(a.path).compareTo(p.basename(b.path)),
-    );
+    files.sort((File a, File b) {
+      final ({int ts, int seq}) keyA = _snapshotKey(a.path)!;
+      final ({int ts, int seq}) keyB = _snapshotKey(b.path)!;
+      final int byTs = keyA.ts.compareTo(keyB.ts);
+      return byTs != 0 ? byTs : keyA.seq.compareTo(keyB.seq);
+    });
     return files;
+  }
+
+  /// Timestamp and sequence of a snapshot file, or `null` for any other file.
+  static ({int ts, int seq})? _snapshotKey(String path) {
+    final Match? match = _snapshotPattern.firstMatch(p.basename(path));
+    if (match == null) return null;
+    final int? ts = int.tryParse(match.group(1)!);
+    final int? seq = int.tryParse(match.group(2)!);
+    if (ts == null || seq == null) return null;
+    return (ts: ts, seq: seq);
   }
 
   Future<SecretKey> _deriveKey({

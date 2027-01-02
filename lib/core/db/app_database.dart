@@ -150,6 +150,9 @@ class AppDatabase {
   }
 
   /// Runs [action] inside an immediate atomic transaction.
+  ///
+  /// If [action] throws, the transaction is rolled back and the original
+  /// error is rethrown.
   T runInTransaction<T>(T Function() action) {
     _db.execute('BEGIN IMMEDIATE;');
     try {
@@ -157,7 +160,11 @@ class AppDatabase {
       _db.execute('COMMIT;');
       return result;
     } catch (_) {
-      _db.execute('ROLLBACK;');
+      // SQLite ends the transaction on its own after some errors, such as
+      // SQLITE_FULL. A second ROLLBACK would then replace the original error.
+      if (!_db.autocommit) {
+        _db.execute('ROLLBACK;');
+      }
       rethrow;
     }
   }
