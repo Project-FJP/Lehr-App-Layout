@@ -14,7 +14,7 @@ Fundstellen gelten für `e442b98` und können sich durch den vorherigen Auftrag 
 
 ## MITTEL-5: Restore ist nicht absturzsicher
 
-- **Dateien:** `lib/core/security/backup_service.dart:573-635`, `lib/core/security/wipe_service.dart:58-63`
+- **Dateien:** `lib/core/security/backup_service.dart:556-622`, `lib/core/security/wipe_service.dart:58-63`
 - **Fehler:** Der neue Schlüssel wird vor dem Dateitausch gespeichert. Nach einem Absturz dazwischen passt kein gespeicherter Schlüssel zur Datenbank, oder sie fehlt. Scheitert das Löschen einer alten Nebendatei, gehen beide Datenbanken verloren. Der Wipe lässt Reste liegen.
 - **Fix:**
   - Den neuen Schlüssel zuerst unter einem eigenen „ausstehend“-Eintrag im Keyring ablegen. Der alte Schlüssel bleibt, bis die neue Datenbank an ihrem Platz liegt.
