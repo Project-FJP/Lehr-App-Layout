@@ -6,9 +6,10 @@ Stand: 2.1.2027, Basis `d5ad73e` mit den Korrekturen aus dem Gegenaudit 2A.
 |---|---|---|
 | Schritte 01–05 | fertig | |
 | [Drei offene Funde](auftraege/drei_offene_funde.md) | fertig, PR #4 | |
-| Schritt 06 | Code und Test liegen bereit, Abnahme offen. Das Gegenaudit 2A fand hier nur die Spec-Frage 2A-N5 | keine |
+| Schritt 06 | fertig, abgenommen am 2.1.2027. Das Gegenaudit 2A fand hier nur die Spec-Frage 2A-N5 | |
 | Gegenaudit 2A (Schritte 01–06) | 2A-M1, 2A-N1 bis 2A-N4 und 2A-N7 behoben, Tests in `test/audit/gegenaudit_2a_test.dart`. 2A-N5 und 2A-N6 warten auf Tuan | keine |
-| Schritte 07–09 | offen | 06 |
+| Schritt 07 | fertig | |
+| Schritte 08–09 | offen | 07 |
 | Schritt 09b (Datenzugriff) | offen | 09, Entscheidung zu 2A-N6 |
 | Schritt 10 | offen | 09b |
 | [Runde A](auftraege/runde_a_vor_schritt_11.md) | bereit | Korrekturen aus dem Gegenaudit 2A, denn beide ändern `restoreBackup` |
