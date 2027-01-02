@@ -432,8 +432,12 @@ class ReviewEvent {
         paramSetId,
         rawTimestampUtc,
         timestampUtc,
-        Object.hashAll(
-          metadata.entries.map((MapEntry<String, Object?> e) => '${e.key}:${e.value}'),
+        // Unordered and from the values' own hashCode, because == compares
+        // metadata regardless of key order and with the values' own ==.
+        Object.hashAllUnordered(
+          metadata.entries.map(
+            (MapEntry<String, Object?> e) => Object.hash(e.key, e.value),
+          ),
         ),
       );
 }

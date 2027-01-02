@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lernapp/core/config/app_zones.dart';
 import 'package:lernapp/core/db/app_database.dart';
+import 'package:lernapp/core/fsrs/fsrs_models.dart';
 import 'package:lernapp/core/security/backup_service.dart';
 import 'package:lernapp/core/security/keyring_store.dart';
 import 'package:path/path.dart' as p;
@@ -21,6 +22,8 @@ import 'package:path/path.dart' as p;
 /// passphrase as database key (SPEC_V4.md Teil 0.2 Nr. 2).
 /// 2A-N3: `runInTransaction` replaces the original error when SQLite already
 /// rolled back (atomic writes, SPEC_V4.md Teil 7.2 `IT-05`).
+/// 2A-N4: `ReviewEvent.hashCode` disagrees with `==` when only the metadata
+/// key order differs (Dart contract for `==` and `hashCode`).
 void main() {
   const int t0 = 1700000000;
   const String backupPassphrase = 'backup-passphrase';
@@ -290,6 +293,36 @@ void main() {
         throwsA(isA<StateError>()),
       );
       expect(domainCount(db), 0);
+    });
+  });
+
+  group('2A-N4 ReviewEvent.hashCode agrees with ==', () {
+    ReviewEvent event(Map<String, Object?> metadata) => ReviewEvent(
+          eventId: 'evt_1',
+          chunkId: 'chk_1',
+          deviceId: 'dev_a',
+          phase: 'srs_recall',
+          outcome: 'good',
+          fsrsRating: 3,
+          paramSetId: 'fsrs6_default_v1',
+          rawTimestampUtc: t0,
+          timestampUtc: t0,
+          metadata: metadata,
+        );
+
+    test('2A-N4 events whose metadata differs only in key order have the same hashCode', () {
+      final ReviewEvent a = event(<String, Object?>{'source': 'sync', 'attempt': 2});
+      final ReviewEvent b = event(<String, Object?>{'attempt': 2, 'source': 'sync'});
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
+      expect(<ReviewEvent>{a, b}, hasLength(1));
+    });
+
+    test('2A-N4 events with the metadata values 1 and 1.0 have the same hashCode', () {
+      final ReviewEvent a = event(<String, Object?>{'weight': 1});
+      final ReviewEvent b = event(<String, Object?>{'weight': 1.0});
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
     });
   });
 }
