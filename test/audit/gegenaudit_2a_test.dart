@@ -19,6 +19,8 @@ import 'package:path/path.dart' as p;
 /// instead of `BackupVerificationException` (SPEC_V4.md Teil 6.2).
 /// 2A-N2: a passphrase backup restored into standard mode keeps the user
 /// passphrase as database key (SPEC_V4.md Teil 0.2 Nr. 2).
+/// 2A-N3: `runInTransaction` replaces the original error when SQLite already
+/// rolled back (atomic writes, SPEC_V4.md Teil 7.2 `IT-05`).
 void main() {
   const int t0 = 1700000000;
   const String backupPassphrase = 'backup-passphrase';
@@ -48,17 +50,21 @@ void main() {
     );
   }
 
+  void insertDomain(AppDatabase db, String domainId) {
+    db.execute(
+      '''
+      INSERT INTO domains (domain_id, title, description, language_code, version, created_at_utc, updated_at_utc)
+      VALUES (?, 'Titel', 'Text', 'es', '1.0.0', ?, ?);
+      ''',
+      <Object?>[domainId, t0, t0],
+    );
+  }
+
   void createDatabase(AppZones zones, String key, String marker) {
     final AppDatabase db =
         AppDatabase.open(path: zones.databasePath, encryptionKey: key);
     try {
-      db.execute(
-        '''
-        INSERT INTO domains (domain_id, title, description, language_code, version, created_at_utc, updated_at_utc)
-        VALUES (?, 'Titel', 'Text', 'es', '1.0.0', ?, ?);
-        ''',
-        <Object?>[marker, t0, t0],
-      );
+      insertDomain(db, marker);
     } finally {
       db.close();
     }
@@ -240,6 +246,50 @@ void main() {
       expect(dek, matches(RegExp(r'^[0-9a-f]{64}$')));
       expect(readMarker(installed, dek!), 'usb_data');
       expect(readMarker(installed, usbPassphrase), isNull);
+    });
+  });
+
+  group('2A-N3 runInTransaction keeps the original error', () {
+    AppDatabase openDatabase() {
+      final AppDatabase db = AppDatabase.open(
+        path: makeZones('tx').databasePath,
+        encryptionKey: 'tx-key',
+      );
+      addTearDown(db.close);
+      return db;
+    }
+
+    int domainCount(AppDatabase db) =>
+        db.select('SELECT count(*) AS n FROM domains;').single['n'] as int;
+
+    test('2A-N3 the original error survives when SQLite already rolled back', () {
+      final AppDatabase db = openDatabase();
+      expect(
+        () => db.runInTransaction<void>(() {
+          insertDomain(db, 'dom_lost');
+          // SQLite ends a transaction on its own after errors such as
+          // SQLITE_FULL. An explicit ROLLBACK stands in for that here.
+          db.execute('ROLLBACK;');
+          throw StateError('original error');
+        }),
+        throwsA(isA<StateError>()),
+      );
+      expect(domainCount(db), 0);
+
+      db.runInTransaction<void>(() => insertDomain(db, 'dom_after'));
+      expect(domainCount(db), 1);
+    });
+
+    test('2A-N3 a failing action still rolls back its own writes', () {
+      final AppDatabase db = openDatabase();
+      expect(
+        () => db.runInTransaction<void>(() {
+          insertDomain(db, 'dom_rolled_back');
+          throw StateError('action failed');
+        }),
+        throwsA(isA<StateError>()),
+      );
+      expect(domainCount(db), 0);
     });
   });
 }
