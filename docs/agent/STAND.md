@@ -31,6 +31,13 @@ Franciszek hat am 2.1.2027 die zwei Widersprüche aus dem Gegenaudit 2A entschie
 - **2A-N5:** Die Reihenfolge der Kategorien geht vor dem Interleaving (Teil 2.7). Der Code macht das schon so.
 - **2A-N6:** Nach jedem Content-Import werden gesperrte Chunks in offenen Konzepten freigeschaltet, auch ganz neue (Teil 1.3 und 2.1). `ContentUpserter` bleibt unverändert, Schritt 09b setzt die Regel um. `DagValidator.unlockConcepts` allein reicht dafür nicht, siehe `docs/agent/schritte/09b.md`.
 
+Franciszek hat am 2.1.2027 vier Ergänzungen zum Lernkonzept ausgewählt. Sie stehen in `SPEC_V4.md` und in der Serie:
+
+- Memory mit offenen Karten, und Zuordnen allein macht eine Karte nicht `MASTERED` (Teil 2.4 und 3.4, Schritte 08 und 13).
+- Mini-Feynman beginnt mit einem eigenen Satz (Teil 2.4, Schritte 09 und 13).
+- Neue Karten fragen erst nach einer Vermutung (Teil 2.4, Schritt 13).
+- Alltagsaufgabe, höchstens eine pro Sitzung (Teil 2.8, Schritte 09b, 10, 12 und 15).
+
 ## Lücken in der Serie
 
 Kein Schritt liefert diese Teile, spätere Schritte setzen sie aber voraus.

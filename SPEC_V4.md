@@ -392,6 +392,11 @@ CREATE INDEX IF NOT EXISTS idx_study_news_category_evidence
 Alle Spiel-Engines liegen als reine, UI-unabhängige Dart-Zustandslogik unter `lib/core/games/`.
 
 1. **`connection_smith` (`ConnectionSmithEngine`) — Leitspiel 1 (Verbindungs- & Geschichten-Schmied):**
+   - **Phase 0 (Erst vermuten, dann lesen):**
+     - Zeigt bei einer Karte im Zustand `INTRODUCED` zuerst nur `title` und die Frage `guess_prompt_md` (fehlt sie: „Was könnte das bedeuten?“). `explanation_md`, `context_md`, Sinnesanker und Beispiele bleiben verborgen.
+     - Weiter geht es mit einer getippten Vermutung oder sofort mit `[Weiß ich nicht]`. Bei `sensoryMode == 'commute'` genügt `[Im Kopf beantwortet]`. Es gibt keine Wartezeit.
+     - Danach erscheinen Erklärung und Kontext neben der eigenen Vermutung. Die Vermutung wird weder bewertet noch gespeichert, erzeugt kein `ReviewEvent` und zählt nicht als Eingabe für Phase 1. `elapsedMs` beginnt erst mit Phase 1.
+     - Die geplante Dauer der Aufgabe bleibt `85 s` (Teil 2.7), damit eine neue Karte nach dem Warm-Up weiter in das 2-Minuten-Budget passt.
    - **Phase 1 (Eigener Denkanstoß / Generation Effect):**
      - `canRevealExamples(userInput, elapsedMs)` gibt **`false`** zurück, solange `userInput.trim().length < 3` **UND** `elapsedMs < 20000` (20 Sekunden Denkzeit-Sperre ohne Punktabzug).
      - Sobald mindestens 3 getrimmte Zeichen eingegeben wurden ODER `elapsedMs >= 20000` erreicht ist, werden die kuratierten Beispielverbindungen freigeschaltet.
@@ -412,12 +417,14 @@ Alle Spiel-Engines liegen als reine, UI-unabhängige Dart-Zustandslogik unter `l
 3. **`deep_match_memory` (`DeepMatchMemoryEngine`) — Leitspiel 2 (3×4 / 4×3):**
    - Baut ein **12-Karten-Brett** (6 Paare aus 6 **verschiedenen** `chunkId`s).
    - Unterstützt 3 Progressionsstufen aus `memory_pairs`: Stufe 1 (Wort/Audio ↔ Bedeutung), Stufe 2 (Satz ↔ Übersetzung), Stufe 3 (Satz ↔ Grammatikregel).
-   - **Fehlpaar-Behandlung:** Erhöht `pairMistakes` **ausschließlich** für die beiden aufgedeckten `chunkId`s und liefert sofort das erklärende 1-Satz-`mismatchRuleMd`.
+   - **Offenes Brett:** Alle 12 Karten zeigen ihren Inhalt von Anfang an. Verdeckte Karten sind verboten, weil ein Fehlpaar dann auch aus vergessenen Kartenpositionen entsteht und nicht nur aus fehlendem Wissen.
+   - **Fehlpaar-Behandlung:** Erhöht `pairMistakes` **ausschließlich** für die beiden gewählten `chunkId`s und liefert sofort das erklärende 1-Satz-`mismatchRuleMd`.
    - **Zwingende Transfer-Abschlussfrage:** Nach dem 6. gefundenen Paar schaltet die Engine zwingend eine freie `transfer_cloze`-Frage (ausgewertet via `TextAnswerEvaluator`) für genau den Chunk mit den **meisten** `pairMistakes` frei (Tie-Break: **niedrigste `fsrsStability`**; sekundärer Tie-Break: lexikographisch kleinste `chunkId` für Determinismus).
    - **Einzel-Chunk-Wertung (keine Kollektivstrafe!):** Beim Abschluss werden exakt **6 separate `ReviewEvent`s** mit identischer `sessionGroupId` erzeugt:
      - `0` Fehler auf Chunk → `Good (3)` (bzw. `Easy (4)` ausschließlich auf dem Transfer-Chunk bei sofortiger exakter Lösung **UND** `confidence == 3`),
      - `1` Fehler auf Chunk → `Hard (2)`,
      - `>= 2` Fehler auf Chunk **ODER** verfehlte Transferfrage auf dem Transfer-Chunk → `Again (1)`.
+   - **Zuordnen ist kein freier Abruf:** Die 5 Events ohne Transferfrage tragen `metadata_json.recall_mode = 'matching'`. Das Event des Transfer-Chunks trägt den Schlüssel nicht. Die Wirkung steht in Teil 3.4 (Mastery-Übergang).
 
 4. **`concept_sorter` (`ConceptSorterEngine`):**
    - Interleaving von **4–6 Beispielen** über **2–3 verwechselbare Kategorien** (z. B. *Indefinido* vs. *Imperfecto* oder *por* vs. *para*).
@@ -442,8 +449,12 @@ Alle Spiel-Engines liegen als reine, UI-unabhängige Dart-Zustandslogik unter `l
    - Deckelt bei `hintsUsed >= 1` das resultierende Rating zwingend auf maximal `Hard (2)` (ein `Good (3)` oder `Easy (4)` wird auf `Hard (2)` herabgestuft; `Again (1)` bleibt `Again (1)`).
 
 9. **`mini_feynman` (`MiniFeynmanEngine`):**
-   - Präsentiert Erklärbausteine der Typen `correct_simple` (genau 2), `jargon_trap` und `misconception`.
-   - Prüft die Auswahl der genau 2 `correct_simple`-Bausteine.
+   - **Stufe 1 (Selbst erklären):** Der Lernende erklärt das Thema zuerst in einem eigenen Satz. Die Bausteine bleiben verborgen, bis der getrimmte Text nicht leer ist oder `[Überspringen]` gewählt wurde. Bei `sensoryMode == 'commute'` genügt `[Im Kopf erklärt]`.
+   - Der eigene Satz wird nicht automatisch bewertet und nicht gespeichert. Überspringen ändert weder `outcome` noch Rating.
+   - **Stufe 2 (Vergleichen):** Präsentiert neben dem eigenen Satz Erklärbausteine der Typen `correct_simple` (genau 2), `jargon_trap` und `misconception`.
+   - Prüft die Auswahl der genau 2 `correct_simple`-Bausteine. Nur diese Auswahl bestimmt `outcome`.
+   - Nach der Auflösung fragt die App „Was hat in deinem Satz gefehlt?“. Der Lernende beantwortet das für sich, ohne Eingabe.
+   - `estimated_seconds` der Aufgabe enthält die Zeit für den eigenen Satz.
    - In `phase == 'comprehension'`: erzeugt `ReviewEvent(phase: 'comprehension', outcome: passed ? 'passed' : 'failed', fsrsRating: null)`.
    - Als `phase == 'calibration'`-Check auf einer `MASTERED`-Karte: bei Erfolg `outcome: 'passed'`, `fsrsRating: null`; bei Fehlschlag `outcome: 'failed'`, `fsrsRating: null`, was im `ReviewEventApplier` den Rückstufungsübergang `MASTERED -> IN_SRS` auslöst.
 
@@ -496,6 +507,18 @@ Rechnet strikt in **Sekunden** über `budgetSeconds = budgetMinutes * 60` (`120 
   2. **Stufe 2 (Überfällig / kritisch):** Alle Karten mit `R < 0.70`, sortiert **absteigend** nach `fsrsStability` (wertvollste bereits aufgebaute Langzeit-Spuren zuerst sichern).
   3. *(Falls darüber hinaus noch fällige Karten mit `R > targetRetention` existieren, folgen diese aufsteigend nach `R`.)*
 - **Interleaving-Regel:** Es dürfen niemals mehr als **2** Einzel-Karten desselben `conceptId` direkt hintereinander in der Queue stehen (sofern alternative Konzepte in der Kandidatenmenge verfügbar sind). Die Planungsreihenfolge der Kategorien geht vor: Alternativen werden nur innerhalb der laufenden Kategorie gesucht. Gezählt wird auch über die Grenze zwischen zwei Kategorien hinweg.
+
+### Teil 2.8 — Alltagsaufgabe
+
+Die Alltagsaufgabe holt das Gelernte aus der App heraus. Der Lernende spricht oder schreibt selbst, die App stellt nur die Aufgabe und fragt später nach.
+
+- **Inhalt:** optionaler Schlüssel `everyday_task_md` im Payload der `connection_smith`-Aufgabe eines Chunks (Teil 5.1), z. B. „Bitte heute einmal laut um la cuenta.“ Die Aufgabe ist ohne Internet, ohne Kosten und auch allein lösbar.
+- **Auswahl:** höchstens **eine** pro Sitzung, in `S-11`. Infrage kommen Chunks der Sitzung mit `everyday_task_md`, die mit `fsrsRating >= 3` beantwortet wurden und nicht `ARCHIVED` sind. Es gewinnt die niedrigste `fsrsStability`, bei Gleichstand die kleinste `chunkId`. Ohne Treffer oder bei einer noch offenen Aufgabe erscheint keine neue.
+- **Annehmen:** `[Nehme ich mit]` oder `[Heute nicht]`. Nur das Annehmen erzeugt ein Event.
+- **Rückmeldung:** `S-02` zeigt die offene Aufgabe beim nächsten Start als ruhige Karte mit `[Geschafft]`, `[War schwierig]` und `[Nicht gemacht]`. Die Karte blockiert den Start der Sitzung nicht. Nach 7 Tagen ohne Antwort oder bei einem archivierten Chunk verschwindet sie ohne Event und ohne Hinweis.
+- **Speicherung ohne neue Tabelle:** je ein `ReviewEvent` mit `phase: 'comprehension'`, `outcome: 'skipped'`, `fsrsRating: null`, `confidenceLevel: null` und `metadata_json.everyday_task` in `{'accepted', 'done', 'hard', 'not_done'}`. Nach Teil 3.1 ändert ein solches Event weder FSRS-Werte noch `lifecycleState`.
+- **Offen** ist eine Aufgabe, wenn das kanonisch letzte Event mit `everyday_task` über alle Chunks den Wert `'accepted'` hat und höchstens `7 * 86400` Sekunden alt ist.
+- **Keine Wertung:** Die Rückmeldung ist eine Selbstauskunft. Sie zählt weder für Trefferquote und Kalibrierung noch für das Wochenziel. Es gibt keine Erinnerung, keine Serie und keinen Tadel.
 
 ---
 
@@ -616,7 +639,7 @@ const List<double> fsrs6DefaultWeights = <double>[
      - `lapsesTotal` und `lapsesSinceLeech` werden **NICHT** verändert und es erfolgt **KEINE** `LEECH_PAUSED`-Prüfung!
      - `intervalDays = max(1.0, I(S_new, targetRetention))`
      - `nextReviewUtc = ts + (intervalDays * 86400).round()`
-     - **Mastery-Übergang:** Erreicht eine Karte in `IN_SRS` `S_new >= 21.0` Tage **und** `reps >= 4` **und** `rating >= 3`, wechselt sie zu `lifecycleState = 'MASTERED'`.
+     - **Mastery-Übergang:** Erreicht eine Karte in `IN_SRS` `S_new >= 21.0` Tage **und** `reps >= 4` **und** `rating >= 3`, wechselt sie zu `lifecycleState = 'MASTERED'`. Trägt das Event `metadata_json.recall_mode == 'matching'` (Teil 2.4), bleibt die Karte in `IN_SRS`; FSRS-Werte, `reps` und Fälligkeit ändern sich wie sonst. Den Wechsel löst dann der nächste passende Abruf ohne diesen Schlüssel aus. Eine bereits gemeisterte Karte bleibt nach erfolgreichem Zuordnen `MASTERED`.
 
 4. **Leech-Rehabilitation — `phase == 'leech_rehab'` (`fsrsRating == null`):**
    - Bei `outcome == 'passed'`:
@@ -653,7 +676,7 @@ const List<double> fsrs6DefaultWeights = <double>[
 
 #### Zone A — Orientierung, Planung & Wissen
 - **`S-01` (`onboarding_screen.dart`):** Datensparsames lokales Setup ohne Account-Zwang (Alltagsinteressen, bekannte Sprachen, Wochenziel 1–7 Tage, Zeitbudget 2/5/10 Min, Aktiv-/Unterwegs-Modus).
-- **`S-02` (`today_dashboard_screen.dart`):** `ElevatedCard` (`RoundedRectangleBorder(borderRadius: BorderRadius.circular(28))` / `Shape.ExtraLarge`) mit 1-Tap-Start (mit Warm-Up oder Direktstart), `SegmentedButton` für `2 / 5 / 10 Min`, Aktiv-/Unterwegs-Umschalter, druckfreies Wochenziel inkl. Freeze-Anzeige (keine strafenden Streaks!) und ruhige optionale Wissens-Vorschaukarte.
+- **`S-02` (`today_dashboard_screen.dart`):** `ElevatedCard` (`RoundedRectangleBorder(borderRadius: BorderRadius.circular(28))` / `Shape.ExtraLarge`) mit 1-Tap-Start (mit Warm-Up oder Direktstart), `SegmentedButton` für `2 / 5 / 10 Min`, Aktiv-/Unterwegs-Umschalter, druckfreies Wochenziel inkl. Freeze-Anzeige (keine strafenden Streaks!) und ruhige optionale Wissens-Vorschaukarte. Eine offene Alltagsaufgabe erscheint als eigene Karte mit drei Antworten (Teil 2.8).
 - **`S-03` (`topic_path_screen.dart`):** Module & `ConceptNodes` mit ihren Prerequisites, Status-Chips (`LOCKED`, `INTRODUCED`, `IN_SRS`, `MASTERED`, `LEECH_PAUSED`) und direktem Einstieg in wartende Leech-Überarbeitungen.
 - **`S-04` (`brain_news_screen.dart`):** Saubere Tab-Trennung *Praxis-Tipps & Tricks* vs. *Peer-Reviewed Forschungs-News*, Themen-`FilterChip`s, und bei jeder Forschungs-News zwingend sichtbares **Evidenz-Badge** (`Human-RCT`, `Meta-Analyse`, `Beobachtungsstudie`, `Tiermodell / präklinisch`), Praxis-Takeaway, Zitat, Datum und DOI/Quellen-Link.
 - **`S-05` (`progress_calibration_screen.dart`):** Effektive Retentionsrate vs. Zielwert, Stabilitätsverteilung, Leech-Quote und Kalibrierungs-Delta (Konfidenz vs. objektive Trefferquote) — ohne Punkte-/Ranglisten-Gamification.
@@ -664,13 +687,13 @@ const List<double> fsrs6DefaultWeights = <double>[
 - **`S-08` (`brain_warmup_view.dart`):** Täglicher Aufwärm-Impuls mit ruhigem Fortschrittsbalken und sofort klickbarem `[Direkt zum Lernen ->]`-Skip-Button (`>= 48x48 dp`).
 - **`S-09` (`focus_session_screen.dart`):** Rendert **weder** `NavigationBar` **noch** `NavigationRail`, **keine** News-Banner, **keine** dekorativen Animationen. Oben ausschließlich Schließen/Pause-Button `[X]` (Hinweis: jede bisherige Antwort ist bereits gespeichert!) + ruhiger `LinearProgressIndicator`. Inhalt in zentrierter Karte (`maxWidth: 640 dp`) + sachliches `ModalBottomSheet` für Fehlererklärungen. Akzeptiert einen injizierbaren Task-Body-Builder-Callback für entkoppelte Widget-Tests (`IT-04`).
 - **`S-10` (`leech_story_workshop_view.dart`):** Zeigt das gespeicherte `selectedConnectionWord`, die 6 Sinnes-`FilterChip`s (mind. 2 Pflicht), Geschichten-Anleitung (inkl. Alltags-Konkretisierung bei abstrakten Begriffen) und Texteingabefeld zur Rehabilitation von `LEECH_PAUSED`-Karten.
-- **`S-11` (`session_summary_view.dart`):** Ruhiger 5-Sekunden-Abschlussbericht (gefestigte/neue Chunks, Kalibrierungs-Hinweis, Wochenziel-Status — kein Konfetti, keine Sounds).
+- **`S-11` (`session_summary_view.dart`):** Ruhiger 5-Sekunden-Abschlussbericht (gefestigte/neue Chunks, Kalibrierungs-Hinweis, Wochenziel-Status — kein Konfetti, keine Sounds). Darunter höchstens eine Alltagsaufgabe mit `[Nehme ich mit]` und `[Heute nicht]` (Teil 2.8).
 
 ### Teil 4.4 — Barrierefreie Spiel-Widgets in Zone B (`lib/ui/zone_b/widgets/`)
 
-1. `connection_smith_and_cloze_widgets.dart`: Verbindungs-Schmied mit ruhigem 20s-Denkzeit-Indikator, Profil-Anker, Beispiel-Auswahlkarten, Audio-Trigger und Multisensorik-Anzeige (`active`/`commute`) sowie Cloze-/Reverse-Recall-Widget (Wortbank-Chips `>= 48 dp` im Learning-Step, freies Textfeld mit Akzent-/Minimalpaar-Feedback im SRS).
-2. `deep_match_memory_widget.dart`: Adaptives `3×4` (*Compact*) bzw. `4×3` (*Medium*/*Expanded*) Karten-Grid, `Semantics(liveRegion: true)` für Kartenstatus und 1-Satz-Fehlpaar-Banner (`mismatchRuleMd`), gefolgt von der nahtlosen Einblendung der freien Transfer-Cloze-Frage nach dem 6. Paar.
-3. `interactive_task_widgets.dart`: 100 % drag-freie 1-Tap- und Tastatur-Bedienung (`FocusTraversalGroup` / `Shortcuts`) für `concept_sorter`, `sequence_builder` (Hoch/Runter-Buttons), `error_detective` (Segment-Tap → Korrektur-Wahl), `labeling_game` (Pin-Tap → Begriff-Chip) und `mini_feynman`.
+1. `connection_smith_and_cloze_widgets.dart`: Verbindungs-Schmied mit Vermutung vor der Erklärung (Phase 0), ruhigem 20s-Denkzeit-Indikator, Profil-Anker, Beispiel-Auswahlkarten, Audio-Trigger und Multisensorik-Anzeige (`active`/`commute`) sowie Cloze-/Reverse-Recall-Widget (Wortbank-Chips `>= 48 dp` im Learning-Step, freies Textfeld mit Akzent-/Minimalpaar-Feedback im SRS).
+2. `deep_match_memory_widget.dart`: Adaptives `3×4` (*Compact*) bzw. `4×3` (*Medium*/*Expanded*) Karten-Grid mit offenen Karten, `Semantics(liveRegion: true)` für Kartenstatus und 1-Satz-Fehlpaar-Banner (`mismatchRuleMd`), gefolgt von der nahtlosen Einblendung der freien Transfer-Cloze-Frage nach dem 6. Paar.
+3. `interactive_task_widgets.dart`: 100 % drag-freie 1-Tap- und Tastatur-Bedienung (`FocusTraversalGroup` / `Shortcuts`) für `concept_sorter`, `sequence_builder` (Hoch/Runter-Buttons), `error_detective` (Segment-Tap → Korrektur-Wahl), `labeling_game` (Pin-Tap → Begriff-Chip) und `mini_feynman` (eigener Satz → Bausteine zum Vergleich).
 4. `confidence_bet_bar.dart`: 3 barrierefreie Auswahl-Chips (*Geraten* / *Unsicher* / *Sicher*, je `>= 48 dp` Höhe), respektiert `MediaQuery.disableAnimations`.
 
 ---
@@ -832,7 +855,7 @@ Das verbindliche JSON-Schema (Draft 2020-12) für jeden `MicroChunk`:
 ```
 
 #### Verbindliche `snake_case`-Payload-Schlüssel für `task_variants.payload` (Schritte 07–09, 14 & 15)
-- `connection_smith`: `prompt_md`, `abstract_hint_md` (optional)
+- `connection_smith`: `prompt_md`, `abstract_hint_md` (optional), `guess_prompt_md` (optional, Teil 2.4), `everyday_task_md` (optional, Teil 2.8)
 - `cloze_builder` / `reverse_recall`: `prompt_md`, `expected_answer`, `word_bank` (Liste für Learning-Step), `distractors` (Liste von `{ "text": "...", "why_wrong_md": "..." }`), `hints` (optional)
 - `concept_sorter`: `categories` (2–3 Einträge), `items` (4–6 Einträge mit `chunk_id`, `text_md`, `correct_category`, `why_wrong_md`)
 - `sequence_builder`: `prompt_md`, `ordered_steps` (Liste von `{ "step_id": "...", "label_md": "..." }`)
