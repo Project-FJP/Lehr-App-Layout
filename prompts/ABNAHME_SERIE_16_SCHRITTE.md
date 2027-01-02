@@ -13,6 +13,13 @@
 - **Gemeisterte Karten:** Fällige `MASTERED`-Karten werden wie SRS-Karten eingeplant.
 - **Studie Wen et al. 2026:** Zitiert wird der begutachtete Artikel statt des Kongress-Abstracts.
 
+## Ergänzungen vom 02.01.2027
+
+- **Memory:** Die Karten liegen offen. Reines Zuordnen macht eine Karte nicht `MASTERED` (Schritte 08 und 13).
+- **Mini-Feynman:** Erst ein eigener Satz, dann die Bausteine (Schritte 09 und 13).
+- **Neue Karten:** Erst vermuten, dann die Erklärung lesen (Schritt 13).
+- **Alltagsaufgabe:** Höchstens eine pro Sitzung nach Teil 2.8 (Schritte 09b, 10, 12 und 15).
+
 ---
 
 ## Meta-Werkstatt Änderungsprotokoll (No-Regression)
@@ -302,18 +309,22 @@ Zieldateien dieses Schritts:
 - `lib/core/games/concept_sorter_engine.dart`
 - `lib/core/games/confidence_bet_evaluator.dart`
 - `test/core/games/deep_match_memory_scoring_test.dart`
+- `lib/core/fsrs/review_event_applier.dart` (nur der Mastery-Übergang)
+- `test/core/fsrs/fsrs_cold_start_and_leech_test.dart` (nur neue Tests dazu)
+- `lib/core/games/game_models.dart` (nur der optionale Parameter `metadata` in `ReviewEventFactory`)
 
 Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 - `lib/core/fsrs/fsrs_models.dart` (Schritt 04)
 - `lib/core/games/game_models.dart` (Schritt 07)
 - `lib/core/games/text_answer_evaluator.dart` (Schritt 07)
 
-Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 2.4, 2.5 & 3.1) auf folgende Abnahmekriterien:
+Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 2.4, 2.5, 3.1 & 3.4) auf folgende Abnahmekriterien:
 1. `DeepMatchMemoryEngine`:
    - Baut ein 12-Karten-Brett (6 Paare aus 6 verschiedenen `chunkId`s, Stufen 1–3: Wort/Audio, Satz<->Übersetzung, Satz<->Grammatikregel).
-   - Bei Fehlpaar: Erhöht `pairMistakes` NUR für die beiden aufgedeckten `chunkId`s und liefert sofort das erklärende 1-Satz-`mismatchRuleMd`.
+   - Bei Fehlpaar: Erhöht `pairMistakes` NUR für die beiden gewählten `chunkId`s und liefert sofort das erklärende 1-Satz-`mismatchRuleMd`.
    - Nach dem 6. gefundenen Paar: Schaltet zwingend die freie `transfer_cloze`-Abschlussfrage für den Chunk mit den meisten Fehlern (Tie-Break: niedrigste Stabilität) frei.
    - EINZEL-CHUNK-WERTUNG (keine Kollektivstrafe!): Erzeugt beim Abschluss 6 separate `ReviewEvent`s mit identischer `sessionGroupId`. Pro Chunk: `0` Fehler = `Good (3)` (bzw. `Easy (4)` auf dem Transfer-Chunk bei sofortiger Lösung + `confidence == 3`), `1` Fehler = `Hard (2)`, `>= 2` Fehler ODER verfehlte Transferfrage auf diesem Chunk = `Again (1)`.
+   - Alle 12 Karten liegen offen. Die 5 Events ohne Transferfrage tragen `metadata_json.recall_mode = 'matching'`. `ReviewEventApplier` lässt eine `IN_SRS`-Karte bei so einem Event nicht zu `MASTERED` wechseln, alle übrigen Werte ändern sich wie sonst.
 2. `ConceptSorterEngine`: Interleaving von 4–6 Beispielen über 2–3 verwechselbare Kategorien; reine Zustandslogik für 1-Tap-Auswahl (Item wählen -> Kategorie wählen) und chunk-genaue `ReviewEvent`-Erzeugung.
 3. `ConfidenceBetEvaluator`: Berechnet das rollierende Kalibrierungs-Delta (`erwartete Konfidenzquote - objektive Trefferquote`; Stufe 1=0.33, 2=0.66, 3=0.95), blockiert `Easy (4)` bei `confidence < 3` und triggert Kalibrierungs-Checks bei Überkonfidenz (`Delta > +0.12`).
 4. `deep_match_memory_scoring_test.dart` beweist `UT-03` lückenlos.
@@ -347,7 +358,7 @@ Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 2.4 & 3.1) auf folgende
 2. `ErrorDetectiveEngine`: Zweistufiges Anti-Rate-Design – zählt nur dann als `Good (3)`, wenn SOWOHL das fehlerhafte Segment ALS AUCH die richtige Korrekturbegründung gewählt wurden.
 3. `LabelingGameEngine`: Erzwingt `options.length >= pins.length + 2` (kein Ausschlussprinzip beim letzten Pin!) und liefert bei Fehlzuordnung das spezifische `whyMd`.
 4. `ReverseRecallEngine`: Nutzt `TextAnswerEvaluator` aus Schritt 07 in umgekehrter Abrufrichtung und deckelt bei `hintsUsed >= 1` das Rating auf maximal `Hard (2)`.
-5. `MiniFeynmanEngine`: Prüft die Wahl der 2 `correct_simple`-Bausteine gegen `jargon_trap` und `misconception`; erzeugt in `comprehension` `fsrsRating: null` und setzt als `calibration`-Check auf einer `MASTERED`-Karte bei Fehlschlag `outcome: 'failed'` (`MASTERED -> IN_SRS`).
+5. `MiniFeynmanEngine`: Hält die Bausteine verborgen, bis ein eigener Satz eingegeben, im Kopf erklärt oder übersprungen wurde; der Satz wird nicht bewertet und nicht gespeichert. Prüft danach die Wahl der 2 `correct_simple`-Bausteine gegen `jargon_trap` und `misconception`; erzeugt in `comprehension` `fsrsRating: null` und setzt als `calibration`-Check auf einer `MASTERED`-Karte bei Fehlschlag `outcome: 'failed'` (`MASTERED -> IN_SRS`).
 6. `extended_games_test.dart` testet die Anti-Glücks- und Rating-Regeln aller 5 Engines.
 
 Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dieses Schritts.
@@ -374,11 +385,11 @@ Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 - `lib/core/session/dag_validator.dart` & `session_queue_builder.dart` (Schritt 06)
 - `lib/core/games/game_models.dart` (Schritt 07)
 
-Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 1.2, 1.3, 2.1 & 2.7) auf folgende Abnahmekriterien:
+Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 1.2, 1.3, 2.1, 2.7 & 2.8) auf folgende Abnahmekriterien:
 1. `ContentRepository` spielt Domain, Module, `ConceptNodes`, Prerequisites, `MicroChunks`, `TaskVariants` und `StudyNewsItems` ein. Vor dem ersten Schreiben lehnt es einen ungültigen Prerequisite-Graphen über `DagValidator` ab. `MicroChunks` laufen ausschließlich über `ContentUpserter`, alle anderen Tabellen über `ON CONFLICT ... DO UPDATE` (niemals `INSERT OR REPLACE`). Entfallene Konzepte und Aufgaben erhalten `status = 'archived'`; gelöscht werden dürfen nur Zeilen aus `concept_prerequisites`. Ein abgebrochener Import lässt sich wiederholen und führt zum selben Ergebnis.
 2. `ContentRepository` legt `fsrs6_default_v1` in `fsrs_parameter_sets` an, falls die Zeile fehlt, und liefert Module, Konzepte, Chunks, Aufgaben und News als typisierte Modelle.
 3. `ProgressRepository` erzeugt ein `ReviewEvent` mit UUIDv7, übergebener `deviceId` und Uhrzeit sowie `timestampUtc` aus `EventReplayEngine.resolveDeviceEventTimestamp` (Vorgänger = größter `timestamp_utc` dieses Geräts über alle Chunks). Es wendet das Event über `ReviewEventApplier` an und speichert Event und `UserProgressState` in EINER Transaktion. Schlägt ein Teil fehl, bleibt beides unverändert. Mehrere Events einer Aktion (z. B. 6 aus `deep_match_memory`) werden gemeinsam oder gar nicht gespeichert.
-4. `ProgressRepository` leitet Konzept-Zustände ab und schaltet Konzepte frei, beides nach Teil 2.1. Es liefert für `SessionQueueBuilder` nur Kandidaten mit aktivem Chunk und aktivem Konzept; `estimatedSeconds` und `taskId` stammen aus der aktiven `srs_recall`-Aufgabe mit der kleinsten `task_id`.
+4. `ProgressRepository` leitet Konzept-Zustände ab und schaltet Konzepte frei, beides nach Teil 2.1. Es liefert für `SessionQueueBuilder` nur Kandidaten mit aktivem Chunk und aktivem Konzept; `estimatedSeconds` und `taskId` stammen aus der aktiven `srs_recall`-Aufgabe mit der kleinsten `task_id`. Außerdem speichert es Annahme und Rückmeldung einer Alltagsaufgabe und liefert die offene Aufgabe zu einem übergebenen `nowUtc` (Teil 2.8).
 5. `ProfileRepository` liest und speichert `UserKnowledgeProfile` sowie `MnemonicCardState`, ohne andere Zeilen zu verändern.
 6. Kein Repository liest selbst die Uhr oder importiert Flutter. `repositories_test.dart` verifiziert `IT-05` mit einer echten Datenbank im Arbeitsspeicher, inkl. Rollback bei einem Fehler in der Mitte und erneutem Import ohne Verlust von Lernständen.
 
@@ -404,11 +415,11 @@ Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 - `lib/core/session/session_queue_builder.dart` (Schritt 06)
 - `lib/core/games/game_models.dart` (Schritt 07)
 
-Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 4.1–4.4) auf folgende Abnahmekriterien:
+Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 2.8 & 4.1–4.4) auf folgende Abnahmekriterien:
 1. `app_theme.dart`: Reines Material Design 3 über `package:material_ui/material_ui.dart` (niemals `package:flutter/material.dart`; `useMaterial3: true`, Light & Dark ColorScheme mit WCAG-AA-Kontrast >= 4.5:1, Mindest-Touch-Targets `48x48 dp`, Beachtung von `MediaQuery.disableAnimations`).
 2. `adaptive_shell.dart`: Setzt die MD3-Breakpoints exakt um (`< 600dp`: `NavigationBar` unten; `600–839dp`: `NavigationRail`; `>= 840dp`: `NavigationRail` + zentriertes 2-Spalten-/MaxWidth-Layout) mit den 4 Hauptzielen *Heute*, *Themenpfad*, *Gehirn & Wissen*, *Fortschritt* sowie TopAppBar-Aktionen für *Grounded Suche* (`S-06`) und *Einstellungen/Vault* (`S-07`).
 3. `onboarding_screen.dart` (`S-01`): Datensparsames lokales Setup ohne Account-Zwang (Alltagsinteressen, bekannte Sprachen, Wochenziel 1–7 Tage, Zeitbudget 2/5/10 Min, Aktiv-/Unterwegs-Modus).
-4. `today_dashboard_screen.dart` (`S-02`): `ElevatedCard` (`Shape.ExtraLarge` 28dp) mit 1-Tap-Start (mit Warm-Up oder Direktstart), `SegmentedButton` für `2 / 5 / 10 Min`, Aktiv-/Unterwegs-Umschalter, druckfreies Wochenziel inkl. Freeze-Anzeige (keine strafenden Streaks!) und ruhige optionale Wissens-Vorschaukarte.
+4. `today_dashboard_screen.dart` (`S-02`): `ElevatedCard` (`Shape.ExtraLarge` 28dp) mit 1-Tap-Start (mit Warm-Up oder Direktstart), `SegmentedButton` für `2 / 5 / 10 Min`, Aktiv-/Unterwegs-Umschalter, druckfreies Wochenziel inkl. Freeze-Anzeige (keine strafenden Streaks!) und ruhige optionale Wissens-Vorschaukarte. Eine offene Alltagsaufgabe erscheint als Karte mit `[Geschafft]`, `[War schwierig]` und `[Nicht gemacht]` und blockiert den Start nicht.
 
 Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dieses Schritts.
 ```
@@ -464,11 +475,11 @@ Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 - `lib/core/games/connection_smith_engine.dart` (Schritt 07)
 - `lib/ui/theme/app_theme.dart` (Schritt 10)
 
-Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 4.1–4.4) auf folgende Abnahmekriterien:
+Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 2.8 & 4.1–4.4) auf folgende Abnahmekriterien:
 1. ABSOLUTE KOGNITIVE RUHE IN ZONE B (`focus_session_screen.dart`): Weder `NavigationBar` noch `NavigationRail`, noch News-Banner, noch dekorative Animationen werden gerendert. Oben nur Schließen/Pause-Button `[X]` (jede bisherige Antwort ist bereits gespeichert!) + ruhiger `LinearProgressIndicator`; zentrierte Karte (`maxWidth: 640dp`) + sachliches `ModalBottomSheet` für Fehlererklärungen.
 2. `brain_warmup_view.dart` (`S-08`): Zeigt den täglichen Aufwärm-Impuls mit ruhigem Fortschrittsbalken und sofort klickbarem `[Direkt zum Lernen ->]`-Skip-Button (`>= 48x48 dp`).
 3. `leech_story_workshop_view.dart` (`S-10`): Zeigt das gespeicherte `selectedConnectionWord`, die 6 Sinnes-`FilterChip`s (mind. 2 Pflicht), die Geschichten-Anleitung (inkl. Alltags-Konkretisierung bei abstrakten Begriffen) und das Eingabefeld zur Rehabilitation von `LEECH_PAUSED`-Karten.
-4. `session_summary_view.dart` (`S-11`): Ruhiger 5-Sekunden-Abschlussbericht (gefestigte/neue Chunks, Kalibrierungs-Hinweis, Wochenziel-Status – kein Konfetti, keine Sounds).
+4. `session_summary_view.dart` (`S-11`): Ruhiger 5-Sekunden-Abschlussbericht (gefestigte/neue Chunks, Kalibrierungs-Hinweis, Wochenziel-Status – kein Konfetti, keine Sounds). Darunter höchstens eine Alltagsaufgabe mit `[Nehme ich mit]` und `[Heute nicht]`.
 5. `zone_b_focus_and_smith_lock_test.dart` implementiert Pflicht-Widget-Test `IT-04` (beweist Abwesenheit von Navigation/News in Zone B sowie die 20s-/3-Zeichen-Sperre des Beispiel-Buttons im Verbindungs-Schmied). Hinweis: Vermeide im Widget-Test harte Abhängigkeit auf Schritt-13-Widgets, oder injiziere den Task-Body-Builder sauber über einen Callback-Parameter in `FocusSessionScreen`.
 
 Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dieses Schritts.
@@ -495,9 +506,9 @@ Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 - `lib/ui/theme/app_theme.dart` (Schritt 10)
 
 Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 2.4, 2.5, 4.3 & 4.4) auf folgende Abnahmekriterien:
-1. `connection_smith_and_cloze_widgets.dart`: Verbindungs-Schmied-Widget (mit ruhigem 20s-Denkzeit-Indikator, Profil-Anker, Beispiel-Auswahlkarten, Audio-Trigger und Multisensorik-Anzeige passend zu `active`/`commute`) sowie Cloze-/Reverse-Recall-Widget (Wortbank-Chips >= 48dp im Learning-Step, freies Textfeld mit Akzent-/Minimalpaar-Feedback im SRS).
-2. `deep_match_memory_widget.dart`: Adaptives 3×4 (`Compact`) bzw. 4×3 (`Medium`/`Expanded`) Karten-Grid, `Semantics(liveRegion: true)` für Kartenstatus und das 1-Satz-Fehlpaar-Banner (`mismatchRuleMd`), gefolgt von der nahtlosen Einblendung der freien Transfer-Cloze-Frage nach dem 6. Paar.
-3. `interactive_task_widgets.dart`: 100 % drag-freie 1-Tap- und Tastatur-Bedienung (`FocusTraversalGroup` / `Shortcuts`) für `concept_sorter`, `sequence_builder` (Hoch/Runter-Buttons), `error_detective` (Segment-Tap -> Korrektur-Wahl), `labeling_game` (Pin-Tap -> Begriff-Chip) und `mini_feynman`.
+1. `connection_smith_and_cloze_widgets.dart`: Verbindungs-Schmied-Widget (mit Vermutung vor der Erklärung nach Phase 0, ruhigem 20s-Denkzeit-Indikator, Profil-Anker, Beispiel-Auswahlkarten, Audio-Trigger und Multisensorik-Anzeige passend zu `active`/`commute`) sowie Cloze-/Reverse-Recall-Widget (Wortbank-Chips >= 48dp im Learning-Step, freies Textfeld mit Akzent-/Minimalpaar-Feedback im SRS).
+2. `deep_match_memory_widget.dart`: Adaptives 3×4 (`Compact`) bzw. 4×3 (`Medium`/`Expanded`) Karten-Grid mit offenen Karten, `Semantics(liveRegion: true)` für Kartenstatus und das 1-Satz-Fehlpaar-Banner (`mismatchRuleMd`), gefolgt von der nahtlosen Einblendung der freien Transfer-Cloze-Frage nach dem 6. Paar.
+3. `interactive_task_widgets.dart`: 100 % drag-freie 1-Tap- und Tastatur-Bedienung (`FocusTraversalGroup` / `Shortcuts`) für `concept_sorter`, `sequence_builder` (Hoch/Runter-Buttons), `error_detective` (Segment-Tap -> Korrektur-Wahl), `labeling_game` (Pin-Tap -> Begriff-Chip) und `mini_feynman` (eigener Satz -> Bausteine zum Vergleich).
 4. `confidence_bet_bar.dart`: 3 barrierefreie Auswahl-Chips (*Geraten* / *Unsicher* / *Sicher*, je >= 48dp Höhe) und Respektieren von `MediaQuery.disableAnimations` (Crossfade statt Slide/Flip).
 
 Liefere Abnahme-Urteil + vollständigen Datei-Code nur für die Zieldateien dieses Schritts.
@@ -556,11 +567,12 @@ Kontext-Referenzen aus Vor-Schritten (nur lesen, NICHT neu ausgeben):
 - `schemas/micro_chunk.schema.json` (Schritt 14)
 - `tool/content_linter.dart` (Schritt 14 – Klasse `ContentLinter(requireReadme: false)`)
 
-Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 0.1, 1.1, 4.3, 5.1 & 5.3) auf folgende Abnahmekriterien:
+Prüfe den beigefügten Ist-Stand gegen SPEC_V4.md (Teil 0.1, 1.1, 2.8, 4.3, 5.1 & 5.3) auf folgende Abnahmekriterien:
 1. `DomainPackageInterface` bildet alle Verträge aus Teil 1.1 (`loadManifest`, `validatePrerequisiteDag`, `getUnlockedConcepts`, `getTasksForChunk`, `composeMultiChunkGame`) sauber ab.
 2. `es_pro_seed_pack.dart` + `es_a1_042_el_pato.md` liefern ein sofort offline spielbares Referenzmodul *Alltags- & Berufs-Spanisch (A1–B1)* mit:
    - mindestens 3 `ConceptNodes` in einem echten, zyklenfreien Prerequisite-DAG (z. B. *Artikel & Restaurant-Basis* -> *Verwechslungspaare im Arbeitsessen* -> *Vergangenheit im Beruf: Indefinido vs. Imperfecto*),
-   - mindestens **10 vollständigen `MicroChunks`** (je mit Wortlimits <= 45/65 Wörtern, >= 2 `example_connections`, mind. 3–6 `sensory_cues` inkl. `taste` bei Gastronomie, `strict_minimal_pairs` wie `la pata`/`el plato`, `memory_pairs` auf Stufe 1–3 und mindestens je 1 `comprehension`- + 1 objektiver `srs_recall`-Aufgabe mit `why_wrong_md`), sodass ein volles 3×4-`deep_match_memory` und `concept_sorter` (*Indefinido* vs. *Imperfecto* bzw. *por* vs. *para*) sofort spielbar sind.
+   - mindestens **10 vollständigen `MicroChunks`** (je mit Wortlimits <= 45/65 Wörtern, >= 2 `example_connections`, mind. 3–6 `sensory_cues` inkl. `taste` bei Gastronomie, `strict_minimal_pairs` wie `la pata`/`el plato`, `memory_pairs` auf Stufe 1–3 und mindestens je 1 `comprehension`- + 1 objektiver `srs_recall`-Aufgabe mit `why_wrong_md`), sodass ein volles 3×4-`deep_match_memory` und `concept_sorter` (*Indefinido* vs. *Imperfecto* bzw. *por* vs. *para*) sofort spielbar sind,
+   - mindestens 3 `connection_smith`-Aufgaben mit `everyday_task_md`, die ohne Internet, ohne Kosten und allein lösbar sind.
 3. Mindestens 4 kuratierte `StudyNewsItem`-Einträge: 2 Praxistipps (Schlaf/Spacing, Fehlerkultur) + die 2 realen 2026er Studien aus SPEC_V4.md Teil 7 mit wissenschaftlich exakter Anti-Neuromythen-Einordnung (*Ronca et al., Brain Research 2026, DOI 10.1016/j.brainres.2026.150253* als `evidence_level: 'human_rct'` mit Fokus auf Aufmerksamkeit/Inhibition statt Gedächtnistest; *Y. Wen et al., Brain, Behavior, & Immunity – Health 2026, DOI 10.1016/j.bbih.2026.101237* explizit als `evidence_level: 'animal_preclinical'`).
 4. `es_pro_pack_validation_test.dart` importiert `../../tool/content_linter.dart` und jagt das gesamte Seed-Paket sowie `es_a1_042_el_pato.md` durch alle anwendbaren Regeln von `ContentLinter` (`requireReadme: false`, da `README.md` erst in Schritt 16 folgt) – `0` Verstöße.
 
