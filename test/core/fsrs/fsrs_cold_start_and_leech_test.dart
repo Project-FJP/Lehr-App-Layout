@@ -20,6 +20,7 @@ void main() {
     int? confidenceLevel,
     int elaborationTimeMs = 4000,
     String deviceId = 'dev_a',
+    Map<String, Object?> metadata = const <String, Object?>{},
   }) {
     return ReviewEvent(
       eventId: id,
@@ -33,6 +34,7 @@ void main() {
       paramSetId: defaultSet.paramSetId,
       rawTimestampUtc: timestampUtc,
       timestampUtc: timestampUtc,
+      metadata: metadata,
     );
   }
 
@@ -783,5 +785,98 @@ void main() {
       expect(afterExtraStory.nextReviewUtc, t0 + 86400 * 42);
     });
   });
-}
 
+  group('Mastery transition and recall_mode (Teil 3.4)', () {
+    const int due = t0 + 86400 * 20;
+    const Map<String, Object?> matching = <String, Object?>{
+      'recall_mode': 'matching',
+    };
+    final UserProgressState almostMastered = UserProgressState(
+      chunkId: 'chk_1',
+      paramSetId: defaultSet.paramSetId,
+      lifecycleState: LifecycleState.inSrs,
+      learningStepIndex: 1,
+      fsrsStability: 20.0,
+      fsrsDifficulty: 5.0,
+      reps: 3,
+      lapsesTotal: 0,
+      lapsesSinceLeech: 0,
+      lastReviewUtc: t0,
+      nextReviewUtc: due,
+      needsRecheck: false,
+      updatedAtUtc: t0,
+    );
+
+    UserProgressState recall(
+      UserProgressState state, {
+      int timestampUtc = due,
+      int rating = FsrsRating.good,
+      Map<String, Object?> metadata = const <String, Object?>{},
+    }) =>
+        applier.applyReviewEvent(
+          state: state,
+          event: makeEvent(
+            id: 'recall_$timestampUtc',
+            phase: ReviewPhase.srsRecall,
+            outcome: rating == FsrsRating.again
+                ? ReviewOutcome.failed
+                : ReviewOutcome.passed,
+            fsrsRating: rating,
+            timestampUtc: timestampUtc,
+            metadata: metadata,
+          ),
+          paramSet: defaultSet,
+          targetRetention: 0.90,
+        );
+
+    test('matching keeps the card in IN_SRS and changes all else as usual', () {
+      final UserProgressState free = recall(almostMastered);
+      final UserProgressState matched =
+          recall(almostMastered, metadata: matching);
+
+      expect(free.lifecycleState, LifecycleState.mastered);
+      expect(matched.lifecycleState, LifecycleState.inSrs);
+      expect(
+        matched.copyWith(lifecycleState: LifecycleState.mastered).toMap(),
+        free.toMap(),
+      );
+    });
+
+    test('the next free recall makes up for the withheld transition', () {
+      final UserProgressState matched =
+          recall(almostMastered, metadata: matching);
+
+      expect(matched.lifecycleState, LifecycleState.inSrs);
+      expect(
+        recall(matched, timestampUtc: matched.nextReviewUtc!).lifecycleState,
+        LifecycleState.mastered,
+      );
+    });
+
+    test('another recall_mode does not withhold the transition', () {
+      expect(
+        recall(
+          almostMastered,
+          metadata: const <String, Object?>{'recall_mode': 'free'},
+        ).lifecycleState,
+        LifecycleState.mastered,
+      );
+    });
+
+    test('a mastered card stays MASTERED after matching and drops on Again',
+        () {
+      final UserProgressState mastered =
+          almostMastered.copyWith(lifecycleState: LifecycleState.mastered);
+
+      expect(
+        recall(mastered, metadata: matching).lifecycleState,
+        LifecycleState.mastered,
+      );
+      expect(
+        recall(mastered, rating: FsrsRating.again, metadata: matching)
+            .lifecycleState,
+        LifecycleState.inSrs,
+      );
+    });
+  });
+}
