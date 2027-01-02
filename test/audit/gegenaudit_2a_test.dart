@@ -17,6 +17,8 @@ import 'package:path/path.dart' as p;
 /// jumped (SPEC_V4.md Teil 6.2).
 /// 2A-N1: a byte outside UTF-8 escapes the restore as `FileSystemException`
 /// instead of `BackupVerificationException` (SPEC_V4.md Teil 6.2).
+/// 2A-N2: a passphrase backup restored into standard mode keeps the user
+/// passphrase as database key (SPEC_V4.md Teil 0.2 Nr. 2).
 void main() {
   const int t0 = 1700000000;
   const String backupPassphrase = 'backup-passphrase';
@@ -59,6 +61,22 @@ void main() {
       );
     } finally {
       db.close();
+    }
+  }
+
+  /// Returns the stored marker, or `null` if [key] cannot open the database.
+  String? readMarker(AppZones zones, String key) {
+    try {
+      final AppDatabase db =
+          AppDatabase.open(path: zones.databasePath, encryptionKey: key);
+      try {
+        return db.select('SELECT domain_id FROM domains;').single['domain_id']
+            as String?;
+      } finally {
+        db.close();
+      }
+    } on DatabaseSecurityException {
+      return null;
     }
   }
 
@@ -190,6 +208,38 @@ void main() {
       File(backupPath).writeAsStringSync(jsonEncode(archive));
 
       expect(await restoreError(backupPath), isA<BackupVerificationException>());
+    });
+  });
+
+  group('2A-N2 standard mode keeps a random DEK after restoring a passphrase backup', () {
+    test('2A-N2 the keyring holds a fresh DEK that opens the database and the passphrase does not', () async {
+      const String usbPassphrase = 'usb-passphrase';
+      final AppZones usb = makeZones('usb', portable: true);
+      createDatabase(usb, usbPassphrase, 'usb_data');
+      final String backupPath = p.join(root.path, 'usb.lernbackup');
+      await backupService.exportBackup(
+        zones: usb,
+        keyringStore: InMemoryKeyringStore(),
+        passphrase: backupPassphrase,
+        outputPath: backupPath,
+        databasePassphrase: usbPassphrase,
+      );
+
+      final AppZones installed = makeZones('installed');
+      final InMemoryKeyringStore keyring = InMemoryKeyringStore();
+      await backupService.restoreBackup(
+        backupPath: backupPath,
+        passphrase: backupPassphrase,
+        zones: installed,
+        keyringStore: keyring,
+        databasePassphrase: usbPassphrase,
+      );
+
+      final String? dek = await keyring.read(KeyringKeys.databaseKey);
+      expect(dek, isNot(usbPassphrase));
+      expect(dek, matches(RegExp(r'^[0-9a-f]{64}$')));
+      expect(readMarker(installed, dek!), 'usb_data');
+      expect(readMarker(installed, usbPassphrase), isNull);
     });
   });
 }

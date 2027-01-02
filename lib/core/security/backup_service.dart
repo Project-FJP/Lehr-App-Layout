@@ -462,11 +462,11 @@ class BackupService {
     }
 
     final String verificationKey;
-    final String? rekeyToPassphrase;
+    final String? rekeyTo;
     final String? keyToStore;
     if (!manifestRequiresPassphrase && !targetIsPortable) {
       verificationKey = restoredKey!;
-      rekeyToPassphrase = null;
+      rekeyTo = null;
       keyToStore = restoredKey;
     } else if (!manifestRequiresPassphrase && targetIsPortable) {
       if (databasePassphrase == null || databasePassphrase.isEmpty) {
@@ -475,7 +475,7 @@ class BackupService {
         );
       }
       verificationKey = restoredKey!;
-      rekeyToPassphrase = databasePassphrase;
+      rekeyTo = databasePassphrase;
       keyToStore = null;
     } else if (manifestRequiresPassphrase && targetIsPortable) {
       if (databasePassphrase == null || databasePassphrase.isEmpty) {
@@ -484,7 +484,7 @@ class BackupService {
         );
       }
       verificationKey = databasePassphrase;
-      rekeyToPassphrase = null;
+      rekeyTo = null;
       keyToStore = null;
     } else {
       if (databasePassphrase == null) {
@@ -492,9 +492,12 @@ class BackupService {
           'Database passphrase is required to restore a passphrase-unlock backup.',
         );
       }
+      // Standard mode keeps a random DEK in the keyring, never the user
+      // passphrase (SPEC_V4.md Teil 0.2 Nr. 2).
+      final String freshDek = generateRandomHexKey();
       verificationKey = databasePassphrase;
-      rekeyToPassphrase = null;
-      keyToStore = databasePassphrase;
+      rekeyTo = freshDek;
+      keyToStore = freshDek;
     }
 
     Directory(zones.zone3UserDataDir).createSync(recursive: true);
@@ -515,13 +518,13 @@ class BackupService {
           'Restored database failed PRAGMA integrity_check.',
         );
 
-        if (rekeyToPassphrase != null) {
-          if (rekeyToPassphrase.contains('\u0000')) {
+        if (rekeyTo != null) {
+          if (rekeyTo.contains('\u0000')) {
             throw const BackupVerificationException(
               'Database passphrase must not contain NUL characters.',
             );
           }
-          final String escapedRekey = rekeyToPassphrase.replaceAll("'", "''");
+          final String escapedRekey = rekeyTo.replaceAll("'", "''");
           candidateDb.execute("PRAGMA rekey = '$escapedRekey';");
           candidateDb.close();
           candidateDb = null;
@@ -529,7 +532,7 @@ class BackupService {
 
           candidateDb = AppDatabase.open(
             path: tempDbFile.path,
-            encryptionKey: rekeyToPassphrase,
+            encryptionKey: rekeyTo,
             requireEncryption: true,
             factory: _databaseFactory,
           );
