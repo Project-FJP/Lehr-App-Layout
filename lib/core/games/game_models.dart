@@ -28,6 +28,7 @@ abstract interface class ReviewEventFactory {
     int elaborationTimeMs = 0,
     String? taskId,
     String? sessionGroupId,
+    Map<String, Object?> metadata = const <String, Object?>{},
   });
 }
 

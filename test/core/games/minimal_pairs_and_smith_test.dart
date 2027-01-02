@@ -26,6 +26,7 @@ class _FakeEventFactory implements ReviewEventFactory {
     int elaborationTimeMs = 0,
     String? taskId,
     String? sessionGroupId,
+    Map<String, Object?> metadata = const <String, Object?>{},
   }) {
     final int ts = _startUtc + _count;
     return ReviewEvent(
@@ -42,6 +43,7 @@ class _FakeEventFactory implements ReviewEventFactory {
       paramSetId: FsrsParameterSet.defaultV1.paramSetId,
       rawTimestampUtc: ts,
       timestampUtc: ts,
+      metadata: metadata,
     );
   }
 }
