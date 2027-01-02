@@ -325,7 +325,7 @@ CREATE INDEX IF NOT EXISTS idx_study_news_category_evidence
   - **`PATCH` / `MINOR`:** `micro_chunks` wird aktualisiert; `user_progress_state` (inkl. `fsrs_stability`, `fsrs_difficulty`, `reps`, `next_review_utc`, `needs_recheck`) bleibt vollständig unverändert.
   - **`MAJOR`:** `micro_chunks` wird aktualisiert; in `user_progress_state` wird `needs_recheck = 1` gesetzt, **ohne** `fsrs_stability`, `fsrs_difficulty`, `reps` oder `lapses_total` zurückzusetzen.
   - **Entfallene Chunks** (in neuem Paket-Snapshot nicht mehr enthalten): Kein `DELETE`! Stattdessen `micro_chunks.status = 'archived'` und in `user_progress_state` `lifecycle_state = 'ARCHIVED'`.
-  - **Wiederkehrende Chunks** (zuvor archiviert, auch über einen Umweg über `draft`, und erneut als `status = 'active'` ausgeliefert): Ein Lernstand in `user_progress_state` mit `lifecycle_state = 'ARCHIVED'` wird reaktiviert (`lapses_since_leech >= 4` → `'LEECH_PAUSED'`; sonst `last_review_utc IS NULL` → `'LOCKED'`; sonst `'IN_SRS'`). Sämtliche FSRS-Werte und Zähler bleiben unverändert; ein `MAJOR`-Update setzt weiterhin `needs_recheck = 1`.
+  - **Wiederkehrende Chunks** (zuvor archiviert, auch über einen Umweg über `draft`, und erneut als `status = 'active'` ausgeliefert): Ein Lernstand in `user_progress_state` mit `lifecycle_state = 'ARCHIVED'` wird reaktiviert (`lapses_since_leech >= 4` → `'LEECH_PAUSED'`; sonst `last_review_utc IS NULL` → `'LOCKED'`; sonst `'IN_SRS'`). Sämtliche FSRS-Werte und Zähler bleiben unverändert; ein `MAJOR`-Update setzt weiterhin `needs_recheck = 1`. Ein so auf `'LOCKED'` gesetzter Chunk wird durch die Freischaltung nach dem Import (Teil 2.1) wieder `INTRODUCED`, sofern sein Konzept offen ist.
   - **Direkt archiviert ausgelieferte Chunks** (`status = 'archived'` im Paket): Ein vorhandener Lernstand wird `lifecycle_state = 'ARCHIVED'`, genau wie bei entfallenen Chunks. FSRS-Werte und Zähler bleiben unverändert.
   - **Umweg über `draft`:** Ein Wechsel nach `draft` ändert den `lifecycle_state` nicht. Ein archivierter Lernstand bleibt also `ARCHIVED`, ein aktiver behält seinen Zustand. Erst die Auslieferung als `active` reaktiviert einen archivierten Lernstand. Maßgeblich ist dabei `lifecycle_state = 'ARCHIVED'` und nicht der vorherige `micro_chunks.status`, damit auch `archived → draft → active` funktioniert.
   - **`updated_at_utc` läuft nie rückwärts:** Ein Content-Update setzt `user_progress_state.updated_at_utc` auf das Maximum aus dem gespeicherten und dem neuen Wert, da das Replay dieses Feld als Sperre gegen verspätete Events nutzt.
@@ -374,7 +374,8 @@ CREATE INDEX IF NOT EXISTS idx_study_news_category_evidence
   2. sonst alle Chunks in `{IN_SRS, MASTERED, LEECH_PAUSED}` → `IN_SRS` (eine pausierte Leech-Karte wurde bereits gelernt und blockiert Folgekonzepte nicht),
   3. sonst mindestens ein Chunk nicht `LOCKED` → `INTRODUCED`,
   4. sonst, auch ohne aktive Chunks → `LOCKED`.
-- Beim Freischalten eines `ConceptNode` erhalten seine aktiven Chunks ohne Zeile oder im Zustand `LOCKED` den Zustand `INTRODUCED`. Bereits freigeschaltete Chunks werden nie wieder gesperrt.
+- Beim Freischalten eines `ConceptNode` erhalten seine aktiven Chunks ohne Zeile oder im Zustand `LOCKED` den Zustand `INTRODUCED`. Bereits freigeschaltete Chunks werden nie wieder gesperrt; die einzige Ausnahme steht im nächsten Punkt.
+- **Freischaltung nach jedem Content-Import:** Sobald alle Module eingespielt sind, läuft die Freischaltung erneut. Dabei erhalten auch in jedem `ConceptNode`, dessen Zustand nicht `LOCKED` ist, alle aktiven Chunks ohne Zeile oder im Zustand `LOCKED` den Zustand `INTRODUCED`, unabhängig von den Prerequisites. Das gilt für neue Chunks und für wiederkehrende, nie bewertete Chunks (Teil 1.3). Ist der `ConceptNode` selbst `LOCKED`, gilt die Freischaltregel. Ein wiederkehrender, nie bewerteter Chunk bleibt deshalb nur dann gesperrt, wenn in seinem Konzept kein anderer aktiver Chunk freigeschaltet ist und ein Prerequisite fehlt.
 
 ### Teil 2.2 — Personalisierung (`UserKnowledgeProfile`)
 
@@ -494,7 +495,7 @@ Rechnet strikt in **Sekunden** über `budgetSeconds = budgetMinutes * 60` (`120 
   1. **Stufe 1 (Rettungsfenster):** Alle Karten mit `0.70 <= R <= targetRetention`, sortiert **aufsteigend** nach `|targetRetention - R|` (Karten am nächsten am Zielretentions-Kippunkt zuerst retten).
   2. **Stufe 2 (Überfällig / kritisch):** Alle Karten mit `R < 0.70`, sortiert **absteigend** nach `fsrsStability` (wertvollste bereits aufgebaute Langzeit-Spuren zuerst sichern).
   3. *(Falls darüber hinaus noch fällige Karten mit `R > targetRetention` existieren, folgen diese aufsteigend nach `R`.)*
-- **Interleaving-Regel:** Es dürfen niemals mehr als **2** Einzel-Karten desselben `conceptId` direkt hintereinander in der Queue stehen (sofern alternative Konzepte in der Kandidatenmenge verfügbar sind).
+- **Interleaving-Regel:** Es dürfen niemals mehr als **2** Einzel-Karten desselben `conceptId` direkt hintereinander in der Queue stehen (sofern alternative Konzepte in der Kandidatenmenge verfügbar sind). Die Planungsreihenfolge der Kategorien geht vor: Alternativen werden nur innerhalb der laufenden Kategorie gesucht. Gezählt wird auch über die Grenze zwischen zwei Kategorien hinweg.
 
 ---
 
