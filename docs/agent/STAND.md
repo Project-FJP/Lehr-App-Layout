@@ -6,8 +6,9 @@ Stand: 31.12.2026, Basis `e442b98`.
 |---|---|---|
 | Schritte 01–05 | fertig | |
 | [Drei offene Funde](auftraege/drei_offene_funde.md) | offen | keine |
-| Schritt 06 | Code und Test liegen bereit, Abnahme offen | keine |
-| Schritte 07–09 | offen | 06 |
+| Schritt 06 | fertig, abgenommen am 2.1.2027 | |
+| Schritt 07 | fertig | |
+| Schritte 08–09 | offen | 07 |
 | Schritt 09b (Datenzugriff) | offen | 09 |
 | Schritt 10 | offen | 09b |
 | [Runde A](auftraege/runde_a_vor_schritt_11.md) | offen | drei offene Funde |
