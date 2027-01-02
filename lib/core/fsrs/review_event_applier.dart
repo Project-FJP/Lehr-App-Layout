@@ -17,6 +17,11 @@ class ReviewEventApplier {
   static const double masteryStabilityDays = 21.0;
   static const int masteryMinReps = 4;
 
+  /// Metadata key for how the learner recalled the card. With the value
+  /// [recallModeMatching] a recall never promotes a card to `MASTERED`.
+  static const String recallModeKey = 'recall_mode';
+  static const String recallModeMatching = 'matching';
+
   /// Applies a single [event] onto [state] using [paramSet] and [targetRetention].
   ///
   /// When [strictLifecycleGuards] is `false` (used during canonical offline
@@ -329,7 +334,8 @@ class ReviewEventApplier {
         state.lifecycleState == LifecycleState.inSrs &&
             newS >= masteryStabilityDays &&
             nextReps >= masteryMinReps &&
-            rating >= FsrsRating.good;
+            rating >= FsrsRating.good &&
+            event.metadata[recallModeKey] != recallModeMatching;
 
     return state.copyWith(
       paramSetId: paramSet.paramSetId,
