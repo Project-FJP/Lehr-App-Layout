@@ -265,7 +265,10 @@ class BackupService {
 
     final Map<String, Object?> root;
     try {
-      final Object? decoded = jsonDecode(await backupFile.readAsString());
+      // utf8.decode throws FormatException for bytes outside UTF-8, whereas
+      // readAsString would throw FileSystemException.
+      final Object? decoded =
+          jsonDecode(utf8.decode(await backupFile.readAsBytes()));
       if (decoded is! Map<Object?, Object?>) {
         throw const FormatException('Root backup structure must be a JSON object.');
       }
